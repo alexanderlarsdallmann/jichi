@@ -21,6 +21,8 @@ static char *pass_quotes(const char *s)
 {
     char *out;
     jc_size i;
+    jc_size o;
+    int in_str = 0;
     if (strchr(s, '"') != NULL || strchr(s, '\'') == NULL) {
         return NULL; /* ambiguous or nothing to do */
     }
@@ -28,10 +30,32 @@ static char *pass_quotes(const char *s)
     if (out == NULL) {
         return NULL;
     }
+    o = 0;
     for (i = 0; s[i] != '\0'; i++) {
-        out[i] = (s[i] == '\'') ? '"' : s[i];
+        char c = s[i];
+        if (c == '\\' && s[i + 1] != '\0') {
+            if (in_str && s[i + 1] == '\'') {
+                /* An escaped apostrophe is content: JSON has no \'
+                 * escape, so the backslash drops and the quote stays,
+                 * as content (never a delimiter). */
+                out[o++] = '\'';
+            } else {
+                /* The escape pair, verbatim: it cannot be a delimiter
+                 * and it cannot start a new escape. */
+                out[o++] = c;
+                out[o++] = s[i + 1];
+            }
+            i++;
+        } else if (c == '\'') {
+            in_str = !in_str;
+            out[o++] = '"'; /* a delimiter (opens or exits the string) */
+        } else if (c == '"') {
+            out[o++] = c; /* unreachable: the guard refuses any '"' */
+        } else {
+            out[o++] = c;
+        }
     }
-    out[i] = '\0';
+    out[o] = '\0';
     return out;
 }
 

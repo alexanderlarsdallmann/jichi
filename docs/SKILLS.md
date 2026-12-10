@@ -97,7 +97,9 @@ You can run `scripts/check.sh` in this skill's folder to validate the format.
   skill runs inside a sub-agent *and* `restrict-tools: true` is set. See below.
 - **restrict-tools** (optional, default `false`) — when `true`, the
   `allowed-tools` list becomes an enforced fence for a sub-agent that loads this
-  skill (see "Enforcing restrict-tools in sub-agents").
+  skill (see "Enforcing restrict-tools in sub-agents"). A value that is not a
+  word for true or false (`restrict-tools: ture`) is read as `true`, with a
+  warning: a fence that was asked for is not dropped for a typing mistake.
 - **style** (optional) — the *name* of an output style
   ([OUTPUT_STYLES.md](OUTPUT_STYLES.md)) to apply while this skill is in use, so
   a specialist can carry its own tone without restating a persona. Like
@@ -161,7 +163,7 @@ restricted the main agent to exactly that tool set for the rest of the turn.
 That backfired. A jichi skill is loaded for its *instructions* (progressive
 disclosure) and is never "deactivated", so the restriction lingered for the
 whole turn — and a turn can run dozens of tool iterations. On the **zigodot**
-project, knowledge skills (e.g. `godot-architecture`) listed read-only
+project (a private Zig engine project; its code is not part of jichi), knowledge skills (e.g. `godot-architecture`) listed read-only
 `allowed-tools` that omitted `run_terminal_command`; the agent loaded one for
 *context*, then lost the ability to run commands / edit for the rest of a
 72-iteration turn and flailed on read-only workarounds (`denied (skill fence)`).

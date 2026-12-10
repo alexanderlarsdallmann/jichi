@@ -205,6 +205,10 @@ cat > "$tmp/foreign" <<'EOF'
 # from a ref whose parent is the child's own last commit -- so the note names both.
 --no-commit
 --allow-empty
+# git, in docs/HARNESS.md (the push's identity check, P88): the refusal tells
+# the reader how a commit that is not pushed is repaired, `git commit --amend
+# --trailer "..."`, and the page quotes that advice as the program prints it.
+--amend
 # git, in docs/RULES.md (M884): the walk's root is the directory
 # `git rev-parse --show-toplevel` names, found without running git.
 --show-toplevel
@@ -214,6 +218,12 @@ cat > "$tmp/foreign" <<'EOF'
 # `git push --ff-only` -- both git's flags, named because they ARE the fix.
 --is-ancestor
 --ff-only
+# git, in SUPERVISING_A_DRIVE.md (2026-12-04): the rebuild of a rewritten branch (`git rebase --onto`) and the
+# stamped way (`git rebase --exec "git commit --amend --no-edit --trailer ..."`) -- git's flags, named because they
+# ARE the repair and the prevention a supervisor copies.
+--onto
+--exec
+--no-edit
 # git, in the worker-model A/B record docs/internal/2026-11-17-worker-model-ab/ (2026-11-17): its
 # README names `git format-patch --stdout` (how each run's patch was made) and the `git log
 # --pretty=full` a worker ran instead of the trailer check it was asked for. (Its re-check script's
@@ -556,6 +566,36 @@ cat > "$tmp/foreign" <<'EOF'
 --date
 --numstat
 --parse
+# GnuPG's and git's, shown in the tutorials BACKUP_TUTORIAL.md and SECRETS.md (2026-11-27): the
+# commands a reader types to make a backup key, encrypt and restore a backup, and to see that a
+# commit hook can be skipped. Each was run as shown, so they are not reworded. Not jichi's flags.
+--quick-generate-key
+--pinentry-mode
+--passphrase
+--list-keys
+--list-secret-keys
+--export-secret-keys
+--delete-secret-keys
+--armor
+--trust-model
+--encrypt
+--decrypt
+--recipient
+--no-verify
+# git's, shown in the tutorial of TWO_SYSTEMS.md (2026-11-27): a patch that does not apply is
+# taken back, a history is searched for changed files, a second patch file gets the number 2.
+# Each was run as shown. Not jichi's flags.
+--abort
+--diff-filter
+--start-number
+# env's option that sets a signal to its default before it starts a command
+# (GNU coreutils and uutils have it), in docs/SIGPIPE_TUTORIAL.md: the page is
+# about an ignored SIGPIPE, which no shell can reset, and this option is one of
+# the few things that can. It is measured there for both implementations.
+--default-signal
+# tests/fuzz/keep.sh's own option, in docs/FUZZING.md: the name a person gives
+# a kept fuzz input. Run as shown there. Not jichi's flag.
+--as
 EOF
 
 # jichi flags DESIGNED but not built (HARDENING/SELF_IMPROVEMENT/

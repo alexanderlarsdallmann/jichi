@@ -119,6 +119,26 @@ jc_status jc_path_from_argv0(const char *argv0, const char *path_env,
  * cannot reach the case through access() (the jc_dir_holds_private pattern). */
 int jc_path_mode_runnable(unsigned long st_mode);
 
+/* The running program's own executable path, on every platform jichi builds
+ * on (2026-12-07). /proc/self/exe exists on Linux and NetBSD's procfs only;
+ * FreeBSD (no procfs by default) and OpenBSD have no such link, and illumos
+ * spells it /proc/self/path/a.out -- so the harness, which read only
+ * /proc/self/exe in thirteen places, refused every push and land on FreeBSD
+ * (the 0.16.0 pre-cut FreeBSD row). The answers, in order: readlink of
+ * /proc/self/exe, readlink of /proc/self/path/a.out, then argv[0] as
+ * jc_self_exe_init resolved it at startup (jc_path_from_argv0, before any
+ * chdir). `jichi docs` uses the same three (main.c, 2026-11-25).
+ *
+ * jc_self_exe_init: call once from main() with argv[0], before any chdir.
+ * jc_self_exe: writes the NUL-terminated path; JC_ERR_NOTFOUND when no answer,
+ * JC_ERR_INVALID when it does not fit `cap`.
+ * jc_self_exe_from: the same with the link list given, the seam the unit
+ * test uses to stand for a kernel without /proc. */
+void jc_self_exe_init(const char *argv0);
+jc_status jc_self_exe(char *out, jc_size cap);
+jc_status jc_self_exe_from(const char *const *links, int nlinks,
+                           char *out, jc_size cap);
+
 #ifdef __cplusplus
 }
 #endif

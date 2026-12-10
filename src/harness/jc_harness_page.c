@@ -533,6 +533,7 @@ jc_harness_page_run(const char *config_path,
         char stop_path[PAGE_PATH_CAP];
         char park_cmd[PAGE_PATH_CAP];
         char line_buf[PAGE_PATH_CAP];
+        char park_info[PAGE_PATH_CAP];
         int n;
 
         /* First: compute the absolute stop path. */
@@ -568,8 +569,15 @@ jc_harness_page_run(const char *config_path,
         if (n < 0 || n >= (int)sizeof line_buf) {
             return 2;
         }
+        n = jc_snprintf(park_info, sizeof park_info,
+                        "parking needs the generated unit jhp-park.path (jichi-harness park units --config \"%s\" -o \"%s\") -- nothing parks without it",
+                        config_path, drive_dir);
+        if (n < 0 || n >= (int)sizeof park_info) {
+            return 2;
+        }
         page_say(out_file, park_cmd);
         page_say(out_file, line_buf);
+        page_say(out_file, park_info);
 
         return 0;
     } else {
@@ -578,6 +586,7 @@ jc_harness_page_run(const char *config_path,
         char stop_path[PAGE_PATH_CAP];
         char park_cmd[PAGE_PATH_CAP];
         char touch_line[PAGE_PATH_CAP];
+        char park_info[PAGE_PATH_CAP];
         int n;
 
         n = jc_snprintf(stop_path, sizeof stop_path, "%s/STOP", drive_dir);
@@ -593,9 +602,16 @@ jc_harness_page_run(const char *config_path,
         if (n < 0 || n >= (int)sizeof touch_line) {
             return 2;
         }
+        n = jc_snprintf(park_info, sizeof park_info,
+                        "parking needs the generated unit jhp-park.path (jichi-harness park units --config \"%s\" -o \"%s\") -- nothing parks without it",
+                        config_path, drive_dir);
+        if (n < 0 || n >= (int)sizeof park_info) {
+            return 2;
+        }
         /* Print in reference order: park line FIRST, then the touch line. */
         page_say(out_file, park_cmd);
         page_say(out_file, touch_line);
+        page_say(out_file, park_info);
         return 0;
     }
 }
@@ -620,7 +636,7 @@ jc_harness_page_watch_run(const char *config_path,
     char unit_state[64];
     char after_str[32];
     char fresh_str[32];
-    char line_buf[PAGE_PATH_CAP];  /* For the driver: active exactly once */
+    char line_buf[PAGE_PATH_CAP];
 
     /* Load the config. */
     if (jc_harness_config_load(config_path, &cfg, arena) != JC_OK) {

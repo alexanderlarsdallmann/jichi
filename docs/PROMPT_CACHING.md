@@ -60,7 +60,7 @@ precedence:
   "promptCache": true,             // global default (optional; auto = on)
   "models": [
     {
-      "provider": "anthropic",
+      "provider": "anthropic", "apiBase": "https://your-gateway.example",
       "model": "claude-opus-4-8",
       "promptCache": true          // per-model override (optional)
     }
@@ -96,7 +96,7 @@ To make jichi's cost numbers reflect that, add per-model rates (USD per 1M token
 
 ```jsonc
 {
-  "provider": "anthropic",
+  "provider": "anthropic", "apiBase": "https://your-gateway.example",
   "model": "claude-opus-4-8",
   "inputCostPer1M": 5.0,
   "outputCostPer1M": 25.0,

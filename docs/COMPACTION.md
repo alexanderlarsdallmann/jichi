@@ -394,8 +394,8 @@ at. What helps now:
   "autoCompact": true,
   "contextLimit": 32000,
   "models": [
-    { "provider": "openai", "model": "gpt-x", "contextLength": 128000 },
-    { "provider": "openai", "model": "summarizer", "roles": ["summarize"] }
+    { "provider": "openai", "apiBase": "http://localhost:1234/v1", "model": "gpt-x", "contextLength": 128000 },
+    { "provider": "openai", "apiBase": "http://localhost:1234/v1", "model": "summarizer", "roles": ["summarize"] }
   ]
 }
 ```

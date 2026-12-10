@@ -80,9 +80,26 @@ static void test_allowed_tools(void)
     JC_CHECK(sk.tools.len == 1);
     jc_vec_free(&sk.tools);
 
-    /* Any non-"true" value leaves it off. */
+    /* A word that says no leaves it off. */
     jc_skill_parse("---\nname: r2\nrestrict-tools: false\n---\nb",
                    "r2", "/d", a, &sk);
+    JC_CHECK(sk.restrict_tools == 0);
+    jc_vec_free(&sk.tools);
+
+    /* def-415 (the decision of 2026-11-17): a value that is no boolean word
+     * at all closes the fence. Until this check the comment above read "Any
+     * non-true value leaves it off", and `restrict-tools: ture` -- a typo
+     * meant as true -- left a subagent with every tool. */
+    jc_skill_parse("---\nname: r3\nrestrict-tools: ture\nallowed-tools:\n"
+                   "  - read_file\n---\nb",
+                   "r3", "/d", a, &sk);
+    JC_CHECK(sk.restrict_tools == 1);
+    JC_CHECK(sk.tools.len == 1);
+    jc_vec_free(&sk.tools);
+    /* The readable words still mean what they say (the control). */
+    jc_skill_parse("---\nname: r4\nrestrict-tools: off\nallowed-tools:\n"
+                   "  - read_file\n---\nb",
+                   "r4", "/d", a, &sk);
     JC_CHECK(sk.restrict_tools == 0);
     jc_vec_free(&sk.tools);
 

@@ -24,9 +24,11 @@ static void write_cfg(const char *path, const char *routing_json)
     }
     fputs("{ \"models\": ["
           "{\"provider\":\"openai\",\"name\":\"fastone\","
-          "\"model\":\"gpt-4o-mini\",\"apiKey\":\"k\"},"
+          "\"model\":\"gpt-4o-mini\",\"apiKey\":\"k\","
+          "\"apiBase\":\"http://127.0.0.1:1/v1\"},"
           "{\"provider\":\"openai\",\"name\":\"strongone\","
-          "\"model\":\"gpt-4o\",\"apiKey\":\"k\"}]", f);
+          "\"model\":\"gpt-4o\",\"apiKey\":\"k\","
+          "\"apiBase\":\"http://127.0.0.1:1/v1\"}]", f);
     if (routing_json != NULL) {
         fputs(", ", f);
         fputs(routing_json, f);

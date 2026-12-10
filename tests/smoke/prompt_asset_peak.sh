@@ -159,9 +159,19 @@ fi
 # THE D-35 assertion: the resident high-water difference is ONE bounded read
 # (one 32 KB head + margin), not the whole 4 MB file. Without the fix the diff
 # is ~4096 KB and this goes red.
-diff_kb=$((peak - base))
+# A PEAK READING OF 0 (or none) IS NO MEASUREMENT (REL-0160d, 2026-12-09): the
+# baseline was guarded and the peak was not, so a peak of 0 made the
+# difference negative and passed. FreeBSD's ru_maxrss reads 0 at times
+# (http_resp_cap.sh says where). It fails here, as the baseline's 0 does.
 CAP=1024
-if [ "$diff_kb" -le "$CAP" ]; then
+case "$peak" in
+    ''|0) diff_kb=""
+          t_fail "peak turn produced no maxrss (${peak:-no} KB) -- a reading of nothing must not pass as 'one bounded read'" ;;
+    *)    diff_kb=$((peak - base)) ;;
+esac
+if [ -z "$diff_kb" ]; then
+    :
+elif [ "$diff_kb" -le "$CAP" ]; then
     t_ok "peak-retained is one bounded read: maxrss diff $diff_kb KB <= $CAP KB"
 else
     t_fail "maxrss diff $diff_kb KB > $CAP KB -- the whole 4 MB prompt asset is resident (D-35 unfixed; expect ~4096 KB)"

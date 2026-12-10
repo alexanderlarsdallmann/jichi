@@ -41,7 +41,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>     /* readlink (/proc/self/exe, the harness's own path) */
+#include "jc_path.h"        /* jc_self_exe: the harness's own path */
 
 #include "jc_harness_config.h"  /* the config load (gitTokenFile, the prefix) */
 #include "jc_harness_push.h"    /* jc_hp_git_run / jc_hp_cred_flags / _env */
@@ -293,7 +293,7 @@ ll_git_read(struct jc_arena *a, const char *workdir, const char *args[],
 /* A credential-wired git child in `workdir` (b7 ls-remote, b9 fetch, b11
  * push, b14 push-repo fetch): the records cred_child idiom -- jc_hp_cred_
  * flags + jc_hp_cred_env rebuilt on the call's own storage IMMEDIATELY
- * before the spawn, the harness's own path (readlink /proc/self/exe) for
+ * before the spawn, the harness's own path (jc_self_exe) for
  * the helper, the remote's stored URL for the identity. Returns
  * jc_hp_git_run's code, leaves the combined output in out. */
 static int
@@ -334,19 +334,19 @@ ll_git_cred(struct jc_arena *a, const char *workdir, const char *harness,
     return rc;
 }
 
-/* The harness's own executable path (readlink /proc/self/exe, the M1053
+/* The harness's own executable path (jc_self_exe, the M1053
  * idiom): the credential helper's argv needs it. 1 on success, 0 on fail. */
 static int
 ll_self_exe(char *out, size_t cap)
 {
     char buf[LL_CAP_PATH];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n < 0 || (size_t)n + 1 > cap) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
-    memcpy(out, buf, (size_t)n + 1);
+    if (strlen(buf) + 1 > cap) {
+        return 0;
+    }
+    memcpy(out, buf, strlen(buf) + 1);
     return 1;
 }
 
@@ -643,12 +643,12 @@ jc_harness_land_run(const char *config_path,
         harness = self;
     }
     if (harness == NULL) {
-        ll_log("land: could not resolve the harness's own path (readlink "
-               "/proc/self/exe failed); the credential-wired children cannot "
+        ll_log("land: could not resolve the harness's own path (jc_self_exe "
+               "failed); the credential-wired children cannot "
                "name the helper; refused");
         fprintf(stderr,
-                "land: could not resolve the harness's own path (readlink "
-                "/proc/self/exe failed); the credential-wired children "
+                "land: could not resolve the harness's own path (jc_self_exe "
+                "failed); the credential-wired children "
                 "cannot name the helper; refused\n");
         if (g_ll_log != NULL) {
             fclose(g_ll_log);

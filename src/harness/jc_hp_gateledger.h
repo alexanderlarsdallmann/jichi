@@ -28,6 +28,7 @@
 #define JC_HP_GATELEDGER_H
 
 #include <stddef.h>       /* size_t (the reasons buffer) */
+#include <stdio.h>        /* FILE (the walk's output) */
 
 #include "jc_mem.h"       /* struct jc_arena (the stage entry) */
 #include "jc_vec.h"       /* struct jc_vec (the co-value list) */
@@ -40,21 +41,26 @@ struct jc_hp_gateledger_commit {
     const char *ce;                    /* %ce */
     struct jc_vec *co_list;            /* all co-author values (or NULL) */
     const char *jb;                    /* Jichi-Build value, "" absent */
-    const char *jm;                    /* Jichi-Model value, "" absent */
+    const char *jm;                    /* Jichi-Model value(s), one per line,
+                                        * "" absent */
+    const char *models;                /* the allowed model-id prefixes, one
+                                        * per line (host.ledgerModels, P90);
+                                        * NULL allows nothing */
     struct jc_vec *dd6_paths;          /* changed paths (DD6; NULL absent) */
 };
 
-/* Is `id` a priced provider's model id (ledger.sh:23's case: a substring
- * match on the six provider names -- anthropic, openai, vertex_ai, gemini,
- * bedrock, azure)? Pure. */
-int jc_hp_gateledger_is_priced(const char *id);
+/* Does the model id begin with one of the allowed prefixes (P90)? `models`
+ * holds one prefix per line; "*" allows any id; a NULL or empty list, an
+ * empty line and an empty id allow nothing. Pure. (Until P90: a list of six
+ * vendor names in the source, jc_hp_gateledger_is_priced.) */
+int jc_hp_gateledger_model_allowed(const char *id, const char *models);
 
 /* The reasons joined in the reference's fixed order (a leading space per
  * reason, so the caller's `printf("%.8s%s\n", sha, why)` shape is byte-
  * identical to ledger.sh:24): ` author=<ae>`, ` committer=<ce>`,
  * ` co-authored-by=[<values joined |>]` (a co-author that lacks `<addr>`),
  * ` no-Co-Authored-By`, ` no-Jichi-Build`, ` no-Jichi-Model`,
- * ` priced-model=<jm>`. "" when the commit is clean. Pure (c needs at
+ * ` model-not-allowed=<id>` per value that no prefix allows. "" when the commit is clean. Pure (c needs at
  * least 64 + the reason text). */
 void jc_hp_gateledger_reasons(struct jc_hp_gateledger_commit *c,
                               const char *addr, char *why, size_t cap);
@@ -65,8 +71,19 @@ void jc_hp_gateledger_reasons(struct jc_hp_gateledger_commit *c,
 int jc_hp_gateledger_all_missing_trailers(
     struct jc_hp_gateledger_commit *c, const char *addr);
 
-/* Is the FULL 40-hex id in the accept list (the lines of `accept`, one id
- * per line, whole-line match)? Pure; `id` NULL/short -> 0. */
+/* The accept list's line for the FULL 40-hex id, as the host's ledger.sh
+ * reads its ledger-accept (P88): a line is `<full id> <date> <reason>`, the
+ * FIRST line whose first word is the id decides, and the rest of that line
+ * (its words joined by one space, as awk prints them) is the reason, copied
+ * into `reason`. 1 = listed with a reason. 0 = not listed, a short id, or a
+ * line that holds the id alone: the script accepts nothing without a reason
+ * behind the id (measured), and `reason` is then "". Pure. */
+int jc_hp_gateledger_accept_reason(const char *id,
+                                   const struct jc_vec *accept,
+                                   char *reason, size_t cap);
+
+/* jc_hp_gateledger_accept_reason(...) == 1, for a caller that does not
+ * print the reason. Pure; `id` NULL/short -> 0. */
 int jc_hp_gateledger_accept_listed(const char *id,
                                    const struct jc_vec *accept);
 
@@ -77,6 +94,18 @@ int jc_hp_gateledger_accept_listed(const char *id,
  * An unreadable file is an empty list too; -1 is out of memory only. */
 int jc_hp_gateledger_load_accept(const char *path, struct jc_arena *a,
                                  struct jc_vec *accept);
+
+/* The per-commit walk over a LIST of full commit ids, one per line (P88):
+ * the stage calls it with its rev-list, the push's identity check with the
+ * commits a push adds, so both apply one rule. A bad or accepted commit is
+ * one line on `out`; *n_commits and *n_bad are added to. 0 = all judged,
+ * 1 = a read failed (fail closed). */
+int jc_hp_gateledger_judge_list(const char *repo, const char *list,
+                                size_t list_len, const char *c_addr,
+                                const char *models,
+                                const struct jc_vec *accept,
+                                struct jc_arena *a, FILE *out,
+                                int *n_commits, int *n_bad);
 
 /* The DD6 supervisor-commit shape (the host's ledger.sh beside the
  * reference; M1154 T4, SV:0137's measured cells), the per-commit walk's

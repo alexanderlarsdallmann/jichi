@@ -1,0 +1,15 @@
+# words of the format the json target parses, one per line
+true
+false
+null
+\\u
+\\"
+\\\\
+e+
+E-
+[]
+{}
+":
+,
+-0
+1e

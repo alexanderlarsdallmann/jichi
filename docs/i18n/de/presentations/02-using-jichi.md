@@ -22,7 +22,7 @@ jichi setup                      # interaktiver Assistent
 jichi setup --from-global --preset developer
 # oder ein fremdes Repo übernehmen (nur Vorschläge: Analyse + Tutorial-Entwurf):
 jichi setup --onboard
-jichi --config local/config.json doctor   # alles prüfen
+jichi doctor                     # alles prüfen
 ```
 
 `doctor` prüft libcurl, Config, Modelle, Keys, Erreichbarkeit, git, MCP, LSP und

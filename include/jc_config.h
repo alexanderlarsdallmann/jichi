@@ -110,6 +110,12 @@ enum jc_dirty_dispatch_mode {
 
 struct jc_strictness_cfg {
     int dirty_dispatch; /* enum jc_dirty_dispatch_mode (default WARN) */
+    /* def-415 (the decision of 2026-11-17, point 2): what jichi does when a
+     * fence key in the configuration holds a value it cannot read. The READING
+     * is strict whatever this says (the fence is on). This is the level of the
+     * REPORT: 0 = warn, one line at load time (the default, provisional);
+     * 1 = refuse, a run does not begin. */
+    int unreadable_fence;
 };
 
 /* Role flags (a bitmask in jc_model_cfg.roles). A model may serve several
@@ -138,11 +144,6 @@ struct jc_model_cfg {
                             * Registered for child-env scrubbing (M130). */
     int      api_key_literal; /* 1 => the key came from a literal "apiKey" field
                             * in the config (a security smell; doctor warns, M55) */
-    int      api_key_convention; /* M718: 1 => the key came from a vendor's
-                            * conventional variable, read because the entry names
-                            * that vendor AND its endpoint is the vendor's own
-                            * (jc_config_convention_key_env). doctor names the
-                            * variable and the host so the provenance is visible. */
     int      model_defaulted; /* M505: 1 => the config named NO model id and one
                             * was substituted by default_model(provider).
                             *
@@ -433,6 +434,11 @@ struct jc_config {
      * $JC_CONFIG and --config-json, which are the user's own choice. */
     int   project_trust;               /* JC_PROJ_TRUST_*                 */
     char  project_config_path[1024];  /* absolute path of that file, or "" */
+    char  parent_project_config[1024]; /* G2 (2026-11-28): this directory has
+                                        * no project file and a PARENT has one,
+                                        * which is not read from here: its
+                                        * path, or "". jichi looks in the
+                                        * current directory only. */
     char  project_config_sha256[65];  /* its content hash, or ""          */
     struct jc_vec project_ignored;    /* char*: "key: what it would do"   */
     char *system_prompt_extra; /* appended to the system message; may be NULL */
@@ -468,6 +474,17 @@ struct jc_config {
     struct jc_permissions permissions; /* top-level allow/deny tool lists      */
     int   default_mode;        /* startup mode (enum jc_agent_mode value)      */
     struct jc_vec instructions; /* of char*: extra instruction-file paths      */
+    /* The trailers the git_commit tool adds to every commit it makes (P89).
+     * Both lists are EMPTY by default: nothing is added, and no address ever
+     * reaches a commit that the user did not write into a config. Each entry
+     * is one trailer line, "Key: value", in which jichi fills {version},
+     * {build} and {model} (the model of the request that made the tool call).
+     * `commit_trailers` may repeat a key the message already has (a second
+     * Co-Authored-By beside a person's); `commit_trailers_unique` must end up
+     * as the ONLY line of its key, or the tool does not commit. GATED keys:
+     * a project's file sets them only once the project is trusted. */
+    struct jc_vec commit_trailers;        /* of char*: "commitTrailers"       */
+    struct jc_vec commit_trailers_unique; /* of char*: "commitTrailersUnique" */
     int   auto_compact;        /* summarize old history when it grows large    */
     int   relay_in_process;    /* M952 (topology B): continue the relay's next
                                 leg IN THIS PROCESS at a handover (the
@@ -722,6 +739,10 @@ void jc_config_free(struct jc_config *c);
 
 /* Number of configured models. */
 int jc_config_model_count(const struct jc_config *c);
+/* The number of entries that name a model (a non-empty "model"). The built-in
+ * configuration's one empty entry does not count: 0 means no model can be
+ * called (F44). */
+int jc_config_named_model_count(const struct jc_config *c);
 
 /* Model at index `i`, or NULL if out of range. */
 struct jc_model_cfg *jc_config_model_at(struct jc_config *c, int i);
@@ -922,6 +943,36 @@ jc_status jc_config_load_json(const char *json_text, int low_resource,
 struct cJSON;
 void jc_config_merge_json(struct cJSON *base, const struct cJSON *overlay);
 
+/* `jichi config origin [key]` (the operator's decision of 2026-11-28): for
+ * every top-level key that a configuration FILE sets -- or for `only_key`
+ * alone -- one line with the value in effect and the file it comes from, after
+ * a list of the files read. Read-only. It walks the same discovery, the same
+ * trust step and the same merge rule as the loader (they live beside it in
+ * jc_config.c), so what it prints is what the loader did:
+ *   explicit --config / $JC_CONFIG   one file; the global and the project file
+ *                                    are not read
+ *   otherwise                        ~/.jichi, and local/config.json or else
+ *                                    .jichi/config.json; a scalar takes the
+ *                                    project's value, two lists are joined with
+ *                                    the project's entries first, and a project
+ *                                    file that is not trusted keeps its safe
+ *                                    settings only
+ * A value under a key whose name says key, token, secret or password is not
+ * printed (a name ending in Env is a variable's NAME and is). It reports the
+ * FILES: a flag or an environment variable that overrides a key afterwards is
+ * outside it, and its last line says so. `path_or_null` is the --config
+ * argument, as for jc_config_load. Appends to `out`. */
+jc_status jc_config_origins(const char *path_or_null, const char *only_key,
+                            struct jc_sb *out, struct jc_arena *a);
+
+/* G2: the nearest parent directory of the current one that holds a project
+ * file (local/config.json, else .jichi/config.json), as that file's path in
+ * `out`. 1 when one is found. The search stops below the home directory and
+ * the filesystem's root and after 40 levels. It only LOOKS: jichi reads a
+ * project file from the current directory alone, and this exists so that it
+ * can say when that is why none was read. */
+int jc_config_find_parent_project(char *out, jc_size cap);
+
 /* Find a named @ref alias (#6) by exact name, or NULL. */
 const struct jc_alias_cfg *jc_config_find_alias(const struct jc_config *c,
                                                 const char *name);
@@ -947,22 +998,15 @@ void jc_config_resolve_timeouts(const struct jc_config *c,
                                 const struct jc_model_cfg *m,
                                 long *connect, long *stall, long *request);
 
-/* Resolve the default base URL for a provider name: the vendor's own endpoint
- * for "openai" and "anthropic", NULL for anything else -- a provider nobody
- * named gets no endpoint either (M709). */
-const char *jc_config_default_base(const char *provider);
-
-/* NO HOUSE KEY (M718, plan D4, decided "strict" by the operator 2026-09-23).
+/* (2026-11-28) jichi names no company's host for a model entry and takes no
+ * key by convention: jc_config_default_base and jc_config_convention_key_env
+ * are gone. What is left of the vendor names protects a key.
  *
- * The environment variable a model entry's key may be read from WITHOUT the
- * config naming it, or NULL. A vendor's conventional variable is read only when
- * the entry names that vendor's provider AND `api_base` is that vendor's own
- * endpoint: `https://`, the vendor's host exactly (ASCII case-insensitive), no
- * userinfo, no port but 443. So "openai" at a gateway, a local server or a host
- * that merely resembles api.openai.com reads no implicit key; naming the
- * variable in "apiKeyEnv" is how a config sends it there. Pure. */
-const char *jc_config_convention_key_env(const char *provider,
-                                         const char *api_base);
+ * 1 when `api_base` is the own endpoint of the vendor `vendor` ("openai",
+ * "anthropic"): `https://`, the vendor's host exactly (ASCII
+ * case-insensitive), no userinfo, no port but 443. For `doctor`'s warning
+ * when a variable named for one vendor is sent to another host. Pure. */
+int jc_config_is_vendor_endpoint(const char *vendor, const char *api_base);
 
 /* The conventional key variable of the vendor `provider` names --
  * "OPENAI_API_KEY" / "ANTHROPIC_API_KEY" -- regardless of the endpoint, or NULL

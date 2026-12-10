@@ -18,7 +18,7 @@ call. The tool is registered only when some model declares the role.
 ```jsonc
 {
   "models": [
-    { "name": "chat", "provider": "openai", "model": "...", "roles": ["chat"] },
+    { "name": "chat", "provider": "openai", "apiBase": "http://localhost:1234/v1", "model": "...", "roles": ["chat"] },
 
     { "name": "stt", "provider": "openai", "model": "whisper-1",
       "apiBase": "https://api.openai.com", "apiKeyEnv": "OPENAI_API_KEY",

@@ -49,7 +49,7 @@ name a tag but must never contain a structural form.
 
 ## Operator-surface tags (stderr logs, TUI lines, CLI listings — never sent to the model)
 
-`[aborted]` `[acp]` `[auto]` `[command]` `[compact]` `[constraint]`
+`[aborted]` `[acp]` `[auto]` `[bg]` `[command]` `[compact]` `[constraint]`
 `[control]` `[cut]` `[deny]` `[error:` `[fallback]` `[history]` `[hook]`
 `[interrupted]` `[jichi]` `[kinetic]` `[mcp]` `[mem]` `[model]` `[nudge]`
 `[prefix]` `[privileged]` `[provider]` `[reachable]` `[relay]` `[route]`

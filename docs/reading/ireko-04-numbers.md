@@ -30,6 +30,7 @@ text "12.5e3"
    v
 parse_number   copy the bytes [0-9 + - . e E] into buf (63 at most)
    |           strtod(buf)          -> valuedouble   (a double: the real value)
+   |                                   refused unless strtod read all of buf
    |           number_to_int(val)   -> valueint      (an int view, clamped)
    v
 a cJSON node, type cJSON_Number
@@ -37,7 +38,7 @@ a cJSON node, type cJSON_Number
    |  a caller needs an int, long, unsigned or size_t?
    |      jc_json_clamp_int / _long / _uint / _size (valuedouble)
    v
-pb_put_number(d)   NaN, infinity, |d| > 1e300   -> null
+pb_put_number(d)   NaN, infinity                 -> null
                    a whole number, |d| < 2^53    -> "%.0f"
                    anything else                 -> "%.15g"; if that does not
                                                     read back as d, "%.17g"
@@ -57,13 +58,14 @@ The `double` is the real value. Everything else is a view of it, and every view 
 ```c src/json/cJSON.c:parse_number
 static cJSON *parse_number(struct parse_ctx *c)
 {
-    char buf[64];
+    char buf[JC_JSON_MAX_NUMBER_LEN + 1];
     int i = 0;
     const char *p = c->p;
     cJSON *node;
     double val;
+    char *stop;
 
-    while (p < c->end && i < (int)sizeof(buf) - 1) {
+    while (p < c->end && i < JC_JSON_MAX_NUMBER_LEN) {
         char ch = *p;
         if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' ||
             ch == '.' || ch == 'e' || ch == 'E') {
@@ -78,7 +80,12 @@ static cJSON *parse_number(struct parse_ctx *c)
         c->ok = 0;
         return NULL;
     }
-    val = strtod(buf, NULL);
+    val = strtod(buf, &stop);
+    if (stop != buf + i) {
+...
+        c->ok = 0;
+        return NULL;
+    }
     node = parse_new_item(c);
     if (node == NULL) {
         c->ok = 0;
@@ -93,11 +100,12 @@ static cJSON *parse_number(struct parse_ctx *c)
 }
 ```
 
-> **C sidebar — a fixed buffer on the stack.** `char buf[64]` is 64 bytes that live only while
-> the function runs; no `malloc`, no `free`. `sizeof(buf)` is 64, and the loop stops at
-> `sizeof(buf) - 1` so one byte is always left for the `'\0'` that ends the C string. The cast
-> `(int)sizeof(buf)` is there because `sizeof` gives a `size_t`, which is unsigned, and `i` is
-> an `int`: comparing the two directly draws a warning under `-Wextra`.
+> **C sidebar — a fixed buffer on the stack.** The buffer is sized *from* the named limit
+> `JC_JSON_MAX_NUMBER_LEN` (63, the longest number text the parser reads whole -- a decision,
+> and RFC 8259 section 9 allows it), so `char buf[JC_JSON_MAX_NUMBER_LEN + 1]` is 64 bytes that
+> live only while the function runs; no `malloc`, no `free`. `sizeof(buf)` is 64 (63 plus the
+> `'\0'`), and the loop stops at `JC_JSON_MAX_NUMBER_LEN` (63) so one byte is always left for
+> the `'\0'` that ends the C string.
 
 The loop copies every byte that *could* be part of a number, in any order, and stops at the
 first that could not. It does not check the order. JSON's grammar does: an optional minus, then
@@ -105,19 +113,26 @@ an integer part that is either a single `0` or digits that do not start with `0`
 valid and `01` is not), then an optional fraction (a point followed by at least one digit), then
 an optional exponent (`e` or `E`, an optional sign, at least one digit). Only a minus may lead;
 `+1` is not JSON. Here the
-grammar is left to `strtod`, and `strtod` is not asked how much it used (below). Measured in
-"Try it" step 3:
+grammar is left to `strtod`, with one condition: `strtod` must read the whole token (below).
+Measured in "Try it" step 3:
 
 | text | parsed as |
 |---|---|
-| `-`, `e`, `--5` | the number 0 |
+| `-`, `e`, `--5` | refused |
+| `[1-2]`, `1e5e5` | refused |
 | `+1`, `01`, `1.` | 1 |
 | `.5` | 0.5 |
-| `[1-2]` | the array `[1]`: the `-2` is read and dropped |
-| `1e5e5` | 100000 |
 | a valid number of 64 or more characters | refused |
 
-The last row is the 64-byte buffer. The loop stops after 63 bytes, the rest of the number is
+The first two rows were accepted until 2026-12-04, when the condition was added: `-`, `e` and
+`--5` read as the number 0, `[1-2]` as the array `[1]` with the `-2` read and dropped, and `1e5e5`
+as 100000. The middle rows are still accepted, and that is a decision: none is JSON, each has
+exactly one reading, and jichi reads what people and models write leniently where the meaning is
+not in doubt. `10-5` has no such reading. It could be 10, or 5, or a typing slip, and a parser
+that picks one hands a tool an `offset` nobody wrote.
+
+The last row is the limit `JC_JSON_MAX_NUMBER_LEN` (63), sized into the 64-byte buffer beside it
+(one more byte for the `'\0'`). The loop stops after 63 bytes, the rest of the number is
 left behind, and the next byte the parser sees is the number's 64th character (a digit, a point,
 a sign or an `e`) where it wanted a `,`, a closing `]` or `}`, or the end of the text. A
 63-character number is accepted. What is refused is the whole document, not the one number:
@@ -133,11 +148,14 @@ numbers."
 > whether the whole string was a number. If no number starts at `s`, it returns 0 and `*end` is
 > `s` itself. A value too large for a `double` comes back as `HUGE_VAL`, which is infinity here.
 
-`parse_number` passes `NULL`, so it never learns where `strtod` stopped. For `1-2`, `strtod` reads
-`1` and stops at `-`; the parser has already moved its cursor past all three bytes. For `-` alone
-`strtod` reads nothing and returns 0, and the parser makes a node with the value 0.
+Until 2026-12-04 `parse_number` passed `NULL`, so it never learned where `strtod` stopped. For
+`1-2`, `strtod` reads `1` and stops at `-`; the parser had already moved its cursor past all three
+bytes, and the `-2` was gone. For `-` alone `strtod` reads nothing and returns 0, and the parser
+made a node with the value 0. Now it passes `&stop` and compares: `stop != buf + i` means some of
+the token was not read, the token is not a number, and the document is refused
+(`tests/test_json.c`, `test_json_number_grammar`, holds fourteen such texts).
 
-The same directory holds a reader that does ask.
+The same directory held a reader that asked all along.
 `src/json/jc_json.c:json_str_to_double` turns a numeric *string* (a model that sent `"200"`
 where it meant `200`) into a number:
 
@@ -152,20 +170,43 @@ where it meant `200`) into a number:
     if (*end != '\0') {
         return 0;
     }
+    /* M1280 (ireko course 4b.4): refuse a value that is not finite. strtod
+     * reads the words "nan", "inf" and "-inf", and a too-large literal such as
+     * "1e999", as NaN or plus/minus infinity. Until this check they were
+     * accepted as a number-in-a-string and reached jc_json_clamp_int, whose
+     * arms read NaN as 0 and +infinity as the type's max -- and for
+     * read_file's limit, whose default is 0 = "no limit", {"limit":"nan"}
+     * then returned every line: the door M168b closed for {"limit":"200 lines"},
+     * reopened by a word. A JSON number is always finite, so a string that
+     * reads non-finite is not a number the sender meant as a quantity; refuse
+     * it as prose is refused and let the caller's default stand. The
+     * bare-number route (parse_number) is untouched: there a huge literal IS a
+     * number, kept and clamped at read time. */
+    /* C89 has no classification macros (portability_lint check 45): NaN is
+     * the one value unequal to itself, and an infinity minus itself is NaN, so
+     * the two tests below refuse exactly the non-finite values. */
+    if (v != v || v - v != 0.0) {
+        return 0;
+    }
 ```
 
 `end == s` means nothing was read. A non-blank byte after the number means the string was not
-only a number, so `"200 lines"` is refused. The `end` check is the piece `parse_number` leaves
-out.
+only a number, so `"200 lines"` is refused. The `end` check is the piece `parse_number` left
+out, and has now.
 
-Two limits of that fix. First, the `end` check would catch only part of the table above: `-`,
+Two limits of that check. First, it catches only part of what is not JSON: `-`,
 `e`, `--5`, `1-2` and `1e5e5` read nothing or leave bytes unread, but `+1`, `01`, `1.` and `.5`
-are consumed whole by `strtod`, so they would still pass. Second, `strtod`'s own grammar is wider
+are consumed whole by `strtod`, so they still pass (the table above). Second, `strtod`'s own grammar is wider
 than JSON's: it skips leading white space, and since C99 it also reads `inf`, `infinity`, `nan`
-and hexadecimal numbers such as `0x10`, ignoring case. So `jc_json_get_num_lenient`, which calls
-`json_str_to_double`, turns a model's `{"limit":"nan"}` into a NaN and `{"limit":"inf"}` into
-infinity: the one route by which a NaN from outside reaches the clamp helpers below, whose NaN arm
-reads it as 0.
+and hexadecimal numbers such as `0x10`, ignoring case. Since M1280 (2026-12-05) the string reader
+refuses a value that reads non-finite: `json_str_to_double` tests the value against itself (C89 has no classification macros; NaN is the one value unequal to itself), so a model's
+`{"limit":"nan"}` or `{"limit":"inf"}` falls to the caller's default, exactly as `"200 lines"`
+does, instead of reaching the clamp helpers below (chapter 6 records the before: `tu_arg_int`
+turned `"nan"` into 0 and `"inf"` into 2147483647). Finite readings pass: hex `0x10` reads 16,
+`" 7"` reads 7, `"200.0"` reads 200, and `"200 lines"` is still refused. The clamp helpers'
+NaN/Inf arms exist for the other route -- the bare-number one, where a huge literal such as
+`1e400` IS a number that `strtod` overflowed to infinity, and is clamped at read time -- which
+is what this section is about.
 
 The other edge is size. `1e400` is a valid JSON number and too big for a `double`. `strtod`
 returns infinity, the code does not look at `errno`, and the node holds infinity (step 2). The
@@ -175,7 +216,8 @@ small end is quieter still: `1e-400` is too small for a `double`, `strtod` retur
 ### The locale: a setting the parser never checks
 
 `strtod` reads the decimal point *of the current locale*. In a locale that writes `2,5`, the
-`.` in `2.5` is not a decimal point, and `strtod("2.5")` stops at it. `sprintf`, which prints
+`.` in `2.5` is not a decimal point, and `strtod("2.5")` stops at it (since 2026-12-04 that makes
+`parse_number` refuse the text; before, it kept the 2). `sprintf`, which prints
 numbers, follows the same setting. Nothing in `src/json/cJSON.c` mentions locales. A C program
 starts in the `"C"` locale, where the point is `.`, and stays there until it calls `setlocale`.
 
@@ -348,8 +390,9 @@ sizes, timeouts and token counts narrowed without a range check").
 ```c src/json/cJSON.c:pb_put_number
 static void pb_put_number(struct print_buf *b, double d)
 {
-    char tmp[64];
-    if (d != d || d > 1.0e300 || d < -1.0e300) {
+    /* ... */
+    char tmp[320];
+    if (d != d || d > DBL_MAX || d < -DBL_MAX) {
         /* NaN/Inf are not valid JSON; emit null. */
         pb_puts(b, "null");
         return;
@@ -391,7 +434,8 @@ There are three branches.
 1. **Not a JSON number.** JSON has no NaN and no infinity, so those print as `null`. NaN needs its own
    test because it fails every comparison: without `d != d` it would pass both range tests, fall
    through to the `%.15g` branch and print as `nan` (glibc prints `-nan` for `0.0 / 0.0`), which
-   is not JSON. Infinity is caught by the range tests.
+   is not JSON. Infinity is caught by the range tests: `DBL_MAX`, from `<float.h>`, is the largest
+   finite `double`, and the only values beyond it are the two infinities.
 2. **A whole number below 2^53.** A `double` holds every whole number up to 2^53 exactly
    (`jc_json.c`'s comment: "every integral double at 2^53 and below is exact"). Such a number
    prints in full with `%.0f`, with no cast to any integer type. `-0.0` prints as `-0`, which is
@@ -404,19 +448,21 @@ There are three branches.
 The check is the idea worth keeping. The printer does not trust a format to be exact; it reads its
 own output back and compares.
 
-**The 1e300 edge.** Read the first test again: `d > 1.0e300 || d < -1.0e300`. The comment talks
-about NaN and infinity, but the test also catches every *finite* number whose magnitude is above 1e300, on both sides of
-zero (`-1e301` prints as `null` too). Measured in
-step 2: `1e301` parses to a finite `double` and prints as `null`. The largest `double`,
-`1.7976931348623157e308`, does the same. `1e300` itself still prints. The test is as old as the file's first commit,
-and no record discusses it. It is reported with this chapter as a possible defect: it is the one
-place in the printer's own code where the M1076 promise, "re-parsing it yields d, bit for bit",
-does not hold for a finite number (step 4 shows the other way to break it: a changed
-`LC_NUMERIC`). The value does not merely lose digits: it changes type, from a number to `null`.
+**The 1e300 edge, until 2026-12-04.** The first test used to read
+`d > 1.0e300 || d < -1.0e300`. Its comment talked about NaN and infinity, but the test also caught
+every *finite* number whose magnitude was above 1e300, on both sides of zero (`-1e301` printed as
+`null` too): `1e301` parsed to a finite `double` and printed as `null`, and so did the largest
+`double`, `1.7976931348623157e308`, while `1e300` itself still printed. The test was as old as the
+file's first commit, and no record discussed it. This chapter reported it as a possible defect: it
+was the one place in the printer's own code where the M1076 promise, "re-parsing it yields d, bit
+for bit", did not hold for a finite number (step 4 shows the other way to break it: a changed
+`LC_NUMERIC`). The value did not merely lose digits: it changed type, from a number to `null`.
 jichi re-prints JSON it did not write (`config set` rewrites the whole config, and the Anthropic
 dialect re-prints a non-streamed `tool_use` input,
-`src/provider/jc_provider_anthropic.c:an_parse_full`), so a tool would read `null` where the
-model sent a number.
+`src/provider/jc_provider_anthropic.c:an_parse_full`), so a tool would have read `null` where the
+model sent a number. The bound is `DBL_MAX` now, which says what the comment always said, and
+step 2 shows both values printing and reading back with the same bits
+(`tests/test_json.c`, `test_json_print_large`, holds it).
 
 **2^53 + 1.** `9007199254740993` prints back as `9007199254740992`. That loss happens in `strtod`,
 not in the printer. 2^53 + 1 lies exactly halfway between two doubles, 2^53 and 2^53 + 2; `strtod` rounds a tie to
@@ -424,8 +470,14 @@ the one whose last significand bit is 0 ("round half to even"), which is 2^53, a
 exactly (step 1 shows "same bits").
 
 `sprintf` again breaks the house rule on purpose, and `tests/smoke/sprintf_lint.sh` allowlists
-these three lines by their exact text, as chapter 3 described. `tmp[64]` is far more than the
-longest output, which `%.17g` keeps to 17 digits, a sign, a point and an exponent.
+these three lines by their exact text, as chapter 3 described. `tmp[320]` is far more than the
+longest output of a correct call, which `%.17g` keeps to 17 digits, a sign, a point and an
+exponent. It is sized for something else: the longest text `%.0f` can print for *any* double,
+which is 310 characters for the largest one. The comment the excerpt leaves out says why. On one
+platform a compiler passed `sprintf` a different `double` from the one this function had just
+checked, `sprintf` printed 85 digits into what was then 64 bytes, and the program stopped. A
+call without a bound is safe only as far as its buffer is, so the buffer is as large as the
+call's longest output, whatever value arrives.
 
 ### Where the record says this fails
 
@@ -532,15 +584,16 @@ because 15 digits read back to the same double. The int view of anything past `I
 
 ```
 input              valuedouble (%.17g)         valueint  printed            re-read
-1e301              1.0000000000000001e+301   2147483647  null               CHANGED
-1.7976931348623157e308 1.7976931348623157e+308   2147483647  null               CHANGED
+1e301              1.0000000000000001e+301   2147483647  1e+301             same bits
+1.7976931348623157e308 1.7976931348623157e+308   2147483647  1.7976931348623157e+308 same bits
 1e400              inf                       2147483647  null               CHANGED
 NaN                refused
 Infinity           refused
 ```
 
-`1e301` and the largest `double` are finite and still print as `null`: the 1e300 edge. `1e400`
-overflows to infinity in `strtod` and prints as `null`, as the comment intends. `NaN` and
+`1e301` and the largest `double` are finite: they print as numbers and read back with the same
+bits. Until 2026-12-04 both printed as `null`, and the last column said CHANGED: the 1e300 edge.
+`1e400` overflows to infinity in `strtod` and prints as `null`, as the comment intends. `NaN` and
 `Infinity` start with `N` and `I`, which `parse_value` sends to `parse_number`, whose loop copies
 nothing: refused.
 
@@ -555,21 +608,24 @@ nothing: refused.
 
 ```
 input              valuedouble (%.17g)         valueint  printed            re-read
--                  0                                  0  0                  same bits
-e                  0                                  0  0                  same bits
---5                0                                  0  0                  same bits
+-                  refused
+e                  refused
+--5                refused
 +1                 1                                  1  1                  same bits
 .5                 0.5                                0  0.5                same bits
 01                 1                                  1  1                  same bits
 1.                 1                                  1  1                  same bits
-[1-2]              (not a number)                        [1]                -
-1e5e5              100000                        100000  100000             same bits
+[1-2]              refused
+1e5e5              refused
 123456789012345678901234567890123456789012345678901234567890123 1.2345678901234569e+62    2147483647  1.2345678901234569e+62 same bits
 1234567890123456789012345678901234567890123456789012345678901234 refused
 ```
 
-None of the first nine is valid JSON, and all nine are accepted. The last two are JSON numbers.
-The 63-digit one is accepted; the 64-digit one is refused.
+None of the first nine is valid JSON. Five are refused, because `strtod` does not read them whole;
+until 2026-12-04 all nine were accepted (`-`, `e` and `--5` as 0, `[1-2]` as `[1]`, `1e5e5` as
+100000). Four are still accepted, each with its one reading. The last two are JSON numbers.
+The 63-digit one is accepted; the 64-digit one is refused, by `JC_JSON_MAX_NUMBER_LEN` (63), the
+named limit the buffer and the loop's bound are both sized from.
 
 **4. The locale.** The program switches `LC_NUMERIC` to the locale you name, then parses and
 prints. `en_DK.utf8` is a locale whose decimal point is a comma; if your machine does not have
@@ -591,9 +647,13 @@ int main(int argc, char **argv)
         return 0;
     }
     a = cJSON_Parse("[0.5, 2.25]");
-    text = cJSON_PrintUnformatted(a);
-    printf("[0.5, 2.25] reads back as %s\n", text);
-    cJSON_free(text);
+    if (a == NULL) {
+        printf("[0.5, 2.25] is refused\n");
+    } else {
+        text = cJSON_PrintUnformatted(a);
+        printf("[0.5, 2.25] reads back as %s\n", text);
+        cJSON_free(text);
+    }
     cJSON_Delete(a);
     a = cJSON_CreateNumber(2.5);
     text = cJSON_PrintUnformatted(a);
@@ -611,11 +671,14 @@ cc -std=c89 -pedantic -Wall -Wextra -Isrc/json -o "$T/locale" "$T/locale.c" src/
 ```
 [0.5, 2.25] reads back as [0.5,2.25]
 2.5 built and printed:    2.5
-[0.5, 2.25] reads back as [0,2]
+[0.5, 2.25] is refused
 2.5 built and printed:    2,5
 ```
 
-No error anywhere. The fractions are silently gone. And `2,5` is not one number: inside an array
+Under the comma locale the parse refuses now: `strtod` stops at the `.` of `0.5`, so it has not
+read the whole token. Until 2026-12-04 the third line was `[0.5, 2.25] reads back as [0,2]`: no
+error anywhere, the fractions silently gone. The printer is unchanged, and still wrong there:
+`2,5` is not one number: inside an array
 it reads back as two values (`[2,5]` is a two-element array), and anywhere else it makes the
 document invalid (`{"a":2,5}` and a bare `2,5` are both refused).
 
@@ -790,8 +853,9 @@ left to the platform.
    M1077 on x86-64, and what does it get now?
 3. Why is 2^53 the boundary between the `%.0f` branch and the `%.15g` branch?
 4. `9007199254740993` comes back as `9007199254740992`. Which function lost the 1?
-5. `[1-2]` parses as `[1]`. Which argument in `parse_number` throws away the information that
-   would have caught it, and which function in `src/json/jc_json.c` shows the fix?
+5. Until 2026-12-04 `[1-2]` parsed as `[1]`. Which argument in `parse_number` threw away the
+   information that would have caught it, which function in `src/json/jc_json.c` showed the fix,
+   and what does the fix still let through?
 
 <details><summary>Answers</summary>
 
@@ -805,17 +869,20 @@ left to the platform.
    plain integer, and `%.0f` prints it in full with no cast. Above 2^53 some whole numbers are
    not doubles at all, and the code sends every number there to the `%g` branch, whose
    round-trip check makes sure the text reads back as the same `double`. There is also a practical
-   reason. Above 2^53 `%.0f` grows with the number (1e300 prints as 301 characters, far past
-   `tmp[64]`), and the C standard asks `printf` to be correctly rounded only up to `DECIMAL_DIG`
+   reason. Above 2^53 `%.0f` grows with the number (1e300 prints as 301 characters), and
+   the C standard asks `printf` to be correctly rounded only up to `DECIMAL_DIG`
    significant digits (C99 7.19.6.1), so past that another C library may print digits that are
    not the double's exact value: the case the code comment means by "a value the double is not".
    Below 2^53 the output is at most 16 digits and a sign.
 4. `strtod`, in `parse_number`. 2^53 + 1 is exactly halfway between the doubles 2^53 and 2^53 + 2, and `strtod` rounds the tie to even, which is 2^53. The printer prints that
    double exactly.
-5. The `NULL` passed as `strtod`'s second argument: without the end pointer, the parser cannot
+5. The `NULL` passed as `strtod`'s second argument: without the end pointer, the parser could not
    see that `strtod` stopped at `-`. `json_str_to_double` passes `&end` and refuses a string with
-   anything left after the number. It catches `[1-2]`, but not `+1`, `01`, `1.` or `.5`, which
-   `strtod` consumes whole, and it lets through what `strtod` itself adds: `nan`, `inf`, `0x10`.
+   anything left after the number, and `parse_number` now does the same with `&stop`. The check
+   catches `[1-2]`, but not `+1`, `01`, `1.` or `.5`, which `strtod` consumes whole. In
+   `json_str_to_double` it also lets through what `strtod` itself adds: `nan`, `inf`, `0x10`.
+   `parse_number` is spared those, because its loop copies only digits, signs, the point and
+   `e`.
 
 </details>
 

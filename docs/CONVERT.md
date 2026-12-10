@@ -1,5 +1,11 @@
 # Converting Continue and opencode configs
 
+> **Deprecated.** `jichi-convert` and `jichi setup --import` (alias `--from`) are deprecated. Both
+> print a notice in this release and are removed in a later one. Set jichi up with `jichi setup`;
+> [CONFIG_TUTORIAL.md](CONFIG_TUTORIAL.md) shows each key. The reason is in
+> [DEFERRED.md](DEFERRED.md#def-424): the conversion translates permissions from formats jichi
+> does not control, and nobody converts any more.
+
 `jichi-convert` turns an existing **Continue** or **opencode** configuration into a
 jichi config — and, optionally, a `.jichi/` asset tree (agents, commands,
 `AGENTS.md`). The same conversion is available inside the agent as
@@ -59,7 +65,9 @@ by hand (`docs/HOOKS.md`, `permissions`/`editScope`).
 - **Prompts / commands** (Continue `prompts[]`/`customCommands[]`/`slashCommands[]`,
   opencode `command{}`) → `.jichi/commands/<name>.md`.
 - **Agents** (opencode `agent{}`) → `.jichi/agents/<name>.md`, mapping the tool
-  allow-list / permissions to `readonly` + a `tools:` list.
+  allow-list / permissions to `readonly` + a `tools:` list. A `tools` member that decides
+  writing or the shell (`*`, `edit`, `write`, `bash`) with a value that is not true or false
+  converts the agent read-only, and a note names the agent and the member.
 
 Hub references (`uses:`) can't be resolved offline and are skipped with a warning.
 opencode `formatter{}` and per-model pricing have no jichi equivalent and are dropped.

@@ -73,9 +73,11 @@ world speak that dialect, which is why `jichi setup` offers it first.
 1. **Run a server on your own machine.** LM Studio, `llama.cpp`'s
    `llama-server`, or Ollama — any of them will do. Start it and note the port
    (LM Studio's default is `1234`).
-2. **Run `jichi setup`.** Choose the first provider option, give it the endpoint,
-   and **it will ask the endpoint which models it serves** and let you pick from
-   that list. It does not suggest one — it cannot know what you have.
+2. **Run `jichi setup`.** It asks which protocol your endpoint speaks: choose
+   *OpenAI-compatible*, which every local server speaks. Type the server's address
+   (for LM Studio, `http://localhost:1234/v1`), and **it will ask the endpoint which
+   models it serves** and let you pick from that list. It suggests none — it cannot
+   know what you have — and for a server on your own machine it asks for no key.
 3. **Check it:** `jichi doctor`. You want `✓ configuration loaded` and no `✗`
    (`doctor` prints `✓` for pass, `!` for a warning, `✗` for a failure).
 
@@ -108,6 +110,9 @@ free local ones then did better — [`ANECDOTES.md`](ANECDOTES.md) #63.
 
 ## 0. Where config lives
 
+*New to the two files? [`CONFIG_STEP_BY_STEP.md`](CONFIG_STEP_BY_STEP.md) builds both in nine
+steps, each with a command to run and the output to expect. This section is the reference.*
+
 There are **two** paths, and confusing them is a common (and until M284b, a
 documented) mistake:
 
@@ -132,6 +137,29 @@ says so. That is deliberate; see §0a. The overlay rule (`jc_config_merge_json`)
 `jichi doctor` prints which happened, e.g.
 `~/.jichi + local/config.json (merged)`.
 
+**Ask the program which value won.** `jichi config origin` prints, for every key a file
+sets, the value in effect and the file it comes from; `jichi config origin <key>` prints one.
+It reads nothing but the files and writes nothing:
+
+```
+$ jichi config origin
+files read:
+  global   /home/you/.jichi
+  project  local/config.json   (trusted)
+keys set by a file (the value in effect <- where it comes from):
+  models = [2: fast, strong]   <- both: the project's 1 first, then the global file's 1
+  contextLimit = 32000   <- project (replaces the global file's 64000)
+  testCommand = "make test"   <- global
+```
+
+A value under a key whose name says key, token, secret or password is not printed.
+
+**jichi looks for the project file in the current directory only.** Start it in a
+subdirectory of your project and the project file is not read: the global file is used
+alone. jichi says so in one line when a parent directory has a project file, `doctor` has a
+row for it, and `config origin` names the file. Start jichi in the project's root, or use the
+start script `jichi setup` writes, which goes there first.
+
 **The project file must be trusted (M851).** A project config can arrive with a
 `git clone`, so until you trust it, it applies only its safe settings -- display
 and behaviour, and anything that only tightens (`mode: "plan"`, a
@@ -155,7 +183,7 @@ jichi and it is untrusted again (`jichi config set` keeps a trusted file trusted
 > rather than repeating the global's ids.
 
 So for development, drop your config at `local/config.json` and it's overlaid
-automatically whenever you run jichi inside the project — without exposing
+automatically whenever you run jichi in the project's root — without exposing
 keys to git, and without restating your models. Start from the secret-free
 template:
 
@@ -356,24 +384,23 @@ For each model, jichi takes the **first** of these that yields a non-empty value
 
 1. a literal `"apiKey"` in the config,
 2. `getenv()` of the variable named by `"apiKeyEnv"`,
-3. the vendor's convention — **only for that vendor's own endpoint**:
-   `OPENAI_API_KEY` for `"provider": "openai"` at `https://api.openai.com`,
-   `ANTHROPIC_API_KEY` for `"provider": "anthropic"` at
-   `https://api.anthropic.com` (since 0.11.0, M718),
-4. nothing — jichi runs keyless (correct for a local server) and `doctor` warns.
+3. nothing — jichi runs keyless (correct for a local server) and `doctor` warns.
 
 Two consequences worth knowing:
 
-- **Step 3 fires only at the vendor's own door.** If you already export
-  `OPENAI_API_KEY` for other tools, an `openai`-dialect model pointed at
-  `api.openai.com` picks it up; the same dialect pointed at a gateway, LM Studio
-  or a colleague's server does **not** — `"provider": "openai"` names a wire
-  dialect, not a vendor, and a key sent to a host it does not belong to cannot be
-  taken back. To send it there, say so: `"apiKeyEnv": "OPENAI_API_KEY"`. Until
-  0.11.0 step 3 read `OPENAI_API_KEY` for any `openai` entry and
-  `ANTHROPIC_API_KEY` for **everything else** — an entry with no provider
-  included — wherever the entry pointed. Name the variable explicitly with
-  `apiKeyEnv` whenever more than one key is in play.
+- **No variable is a key because of its name.** If you export `OPENAI_API_KEY` or
+  `ANTHROPIC_API_KEY` for other tools, jichi does not read it unless a model entry
+  names it: `"apiKeyEnv": "OPENAI_API_KEY"`. `"provider": "openai"` names a wire
+  dialect, not a company, and a key sent to a host it does not belong to cannot be
+  taken back. `doctor` tells you when such a variable is set and not sent, and
+  warns when an entry sends a variable named for one vendor to another host.
+  (Until 0.11.0 jichi read `OPENAI_API_KEY` for any `openai` entry and
+  `ANTHROPIC_API_KEY` for everything else, wherever the entry pointed; until the
+  release after 0.15.1 it still read them for that vendor's own host.)
+- **An entry states its address.** jichi names no company's host: an entry with
+  no `"apiBase"` is refused, on every surface, with the line to add. (Until the
+  same release, `"provider": "openai"` or `"anthropic"` without `"apiBase"` went
+  to that vendor's own host.)
 - **An entry that names no `provider` is refused**, and so is one whose provider
   is not a dialect (`"ollama"`, `"lmstudio"` — write `"openai"`). jichi used to
   guess the dialect from the model id and default to Anthropic's; `doctor`,
@@ -390,7 +417,7 @@ Two consequences worth knowing:
     { "name": "work",   "provider": "openai", "model": "jlu/qwen3-coder-next",
       "apiBase": "https://api.hrz.uni-giessen.de/v1",
       "apiKeyEnv": "JICHI_API_KEY" },
-    { "name": "personal", "provider": "anthropic", "model": "claude-sonnet-4-5",
+    { "name": "personal", "provider": "anthropic", "apiBase": "https://your-gateway.example", "model": "claude-sonnet-4-5",
       "apiKeyEnv": "MY_PERSONAL_ANTHROPIC_KEY" }
   ]
 }
@@ -469,9 +496,8 @@ The complete list — jichi reads no others:
 
 | variable | what it does |
 | --- | --- |
-| `OPENAI_API_KEY` | key for an `openai`-provider model with no `apiKeyEnv` |
-| `ANTHROPIC_API_KEY` | key for any other provider with no `apiKeyEnv` |
-| *(anything you name)* | via a model's `"apiKeyEnv"` — the recommended route |
+| *(the variable you name)* | via a model's `"apiKeyEnv"` — the only way a variable becomes a key |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | not read by themselves; `doctor` says when one is set and not sent |
 | `JC_CONFIG` | path to the config file to use (see §0) |
 | `JC_PROVIDER` | default provider when a model entry doesn't name one |
 | `JICHI_LANG` | UI language (`en`, `de`, `es`, `ja`, `zh`) |
@@ -674,11 +700,10 @@ unset HRZ_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY   # cannot be picked up by ac
 exec jichi --config ./local/config.json "$@"
 ```
 
-The `unset` line is the point: jichi still reads `OPENAI_API_KEY` /
-`ANTHROPIC_API_KEY` without being told for a model pointed at that vendor's own
-endpoint (§1.5), so removing them makes a misconfiguration fail loudly instead of
-quietly charging the wrong account. (Before 0.11.0 the fallback applied to every
-host, which made this line matter even more.)
+The `unset` line is belt and braces: jichi reads no variable it was not told to
+read (§1.5), so those two are not picked up by accident. Unsetting them still
+keeps them from the commands the agent runs, and from an entry that names one of
+them by mistake.
 
 ### 2.5 Keeping the config out of `ps` too
 
@@ -1157,7 +1182,7 @@ jichi -p "explain the agent loop" < /dev/null                 # routine -> local
 | --- | --- | --- | --- |
 | **API key** (recommended) | `models[].apiKeyEnv` — the *name* of an env var | — | — |
 | API key (discouraged) | `models[].apiKey` — the literal key; `doctor` warns | — | — |
-| API key (implicit) | — | `$OPENAI_API_KEY` / `$ANTHROPIC_API_KEY` by provider | — |
+| API key (implicit) | — | none: a key is the variable an entry names with `apiKeyEnv` | — |
 | Models / servers | `models[]` (`apiBase`, `apiKey`/`apiKeyEnv`, `roles`) | `--model`, `--config` | `/model` |
 | Fallback | `models[].fallback` | — | — |
 | Reachability view | — | `models` | — |
@@ -1329,10 +1354,12 @@ EnvironmentFile=/home/you/.jichi.env
 
 ### The wrong account is being billed
 
-You have `OPENAI_API_KEY` (or `ANTHROPIC_API_KEY`) exported for another tool, and
-a model entry with no `apiKeyEnv` silently picked it up (§1.5, step 3). Give every
-keyed model an explicit `apiKeyEnv`, and `unset` the conventional variables in
-your launcher script (§2.4).
+A model entry names a key variable that holds another account's key: for example
+`"apiKeyEnv": "OPENAI_API_KEY"`, exported for another tool, on an entry that points
+at a gateway. jichi reads only the variable an entry names (§1.5), so look at each
+entry's `apiKeyEnv`; `jichi doctor` says where the active model's key comes from
+and which host receives it, and warns when a variable named for one vendor goes to
+another host.
 
 ### My build/test command can't find the key any more
 

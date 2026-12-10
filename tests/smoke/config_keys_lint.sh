@@ -148,7 +148,7 @@ for f in "$root"/docs/*.md; do
     b=$(basename "$f")
     [ "$b" = "ROADMAP.md" ] && continue
     if ! grep -rlF "$b" "$root"/docs/*.md "$root"/docs/*/*.md "$root/README.md" \
-            "$root/CLAUDE.md" 2>/dev/null | grep -qv "^$f$"; then
+            "$root/CLAUDE.md" "$root/AGENTS.md" 2>/dev/null | grep -qv "^$f$"; then
         orph="$orph $b"
     fi
 done

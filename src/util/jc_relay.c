@@ -15,18 +15,44 @@
 #include <stdlib.h>         /* malloc/free (the unticket tail save) */
 #include <jc_snprintf.h>    /* jc_snprintf (bounded note) */
 
-/* The E3 comparison in integer math, 50..95 percent:
+/* The E3 comparison, 50..95 percent:
  * server_tokens >= hard_pct/100 * limit  <=>  server_tokens * 100 >=
- * limit * hard_pct. long arithmetic is safe: a prompt count near a 1M-token
- * window times 100 is ~1e8, well inside long. */
+ * limit * hard_pct, computed in double.
+ *
+ * It was integer math with both products narrowed to int, under a comment
+ * that said "long arithmetic is safe" (finding F35 of the review of
+ * 2026-11-24). A count above 21,474,836 wrapped: with a window of 1,000,000
+ * a server count of 30,000,000 did not fire the safety net, a window of
+ * 30,000,000 fired it at 3 percent, and a count of LONG_MAX overflowed the
+ * multiplication in long as well. On a target whose long has 32 bits the
+ * product in long overflows at the same 21 million. The count comes from a
+ * server. A double holds every integer up to 2^53 exactly, which is far above
+ * any count that jc_relay_prompt_count lets through. */
 static int hard_limit_reached(const struct relay_signal *sig,
                               const struct relay_cfg *cfg)
 {
     if (sig->limit <= 0 || sig->server_tokens <= 0) {
         return 0;   /* no measurement: the safety net cannot fire */
     }
-    return (int)(sig->server_tokens * 100) >=
-           (int)(sig->limit * (long)cfg->hard_pct);
+    return (double)sig->server_tokens * 100.0 >=
+           (double)sig->limit * (double)cfg->hard_pct;
+}
+
+/* jc_relay_prompt_count (exported, pure): a server's prompt size as the loop
+ * keeps it. The sum of the usage numbers is a double from a server: NaN and
+ * a negative are 0 (no measurement), and nothing above JC_RELAY_PROMPT_MAX
+ * is kept as it is. The ceiling is a thousand million tokens, a thousand
+ * times the largest window there is, and small enough that the differences
+ * the leg controller takes between two counts stay inside a 32-bit long. */
+long jc_relay_prompt_count(double sum)
+{
+    if (!(sum > 0.0)) {
+        return 0;   /* NaN fails the test too */
+    }
+    if (sum >= (double)JC_RELAY_PROMPT_MAX) {
+        return JC_RELAY_PROMPT_MAX;
+    }
+    return (long)sum;   /* defined: 0 < sum < JC_RELAY_PROMPT_MAX */
 }
 
 enum relay_action relay_decide(const struct relay_signal *sig,

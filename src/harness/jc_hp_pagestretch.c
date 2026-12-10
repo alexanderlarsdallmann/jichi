@@ -21,6 +21,7 @@
 #include <sys/stat.h> /* stat / S_ISREG (the isfile skip) */
 
 #include "cJSON.h"      /* jichi's own cJSON (b5; the API-compatible original) */
+#include "jc_json.h"    /* jc_json_clamp_int: a telemetry field no int can hold (F28) */
 #include "jc_mem.h"     /* jc_arena_alloc */
 #include "jc_snprintf.h" /* jc_snprintf, never snprintf */
 
@@ -69,8 +70,12 @@ static void ps_member_str(const cJSON *m, char *out, size_t cap)
         jc_snprintf(out, cap, "None");
     } else if (cJSON_IsNumber(m)) {
         double v = m->valuedouble;
-        if (v == (double)(int)v)
-            jc_snprintf(out, cap, "%d", (int)v);
+        /* The clamp first: a number no int can hold (a field of a telemetry
+         * file) made the conversion undefined (F28). A clamped value that is
+         * not the number itself is not "an integral value", and takes %g. */
+        int iv = jc_json_clamp_int(v);
+        if (v == (double)iv)
+            jc_snprintf(out, cap, "%d", iv);
         else
             jc_snprintf(out, cap, "%g", v);
     } else if (cJSON_IsString(m)) {

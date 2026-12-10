@@ -20,6 +20,51 @@ SMOKE_TOOLS="$SMOKE_ROOT/tests/tools"
 LANG=C; LC_ALL=C; NO_COLOR=1
 export LANG LC_ALL NO_COLOR
 
+# A make ABOVE the tier must not reach the makes a driver starts (F46,
+# 2026-12-03). make hands the variables of its command line down TWICE: as
+# MAKEFLAGS, which a make below reads as its own command line, and as plain
+# environment variables of the same names. So a driver that asks `make -n ...`
+# for "the gate's flags", or builds in a copy, judged something else when the
+# tier was started by `make SAN=1 ... smoke` (a nightly: o2_unit_stage red on
+# the sanitizer's flags), by `make cov-smoke FAULT=1`, or by `make ci`, which
+# runs `$(MAKE) WERROR=1 smoke` -- and something else again when run alone.
+# Every driver sources this file first, so this is the one place. What goes:
+# every variable the make above was given on ITS command line (their names are
+# in MAKEFLAGS, after ` -- `), then MAKEFLAGS, MFLAGS and MAKELEVEL themselves.
+# What stays: the toolchain's names, CC, LD and AR. `make CC=gcc smoke` is how a
+# system without a `cc` runs this tier at all (M458), nine drivers compile a
+# fixture with ${CC:-cc}, and CC then reaches a driver's make as an environment
+# default, which the driver's own `CC=...` still overrides. WERROR stays too:
+# how strict a run is, is the caller's word about the whole run, as the
+# compiler is. `make ci` runs the tier as `$(MAKE) WERROR=1 smoke`, and a driver
+# that builds in a copy (release_mode builds the whole agent) passes no WERROR
+# of its own: it compiled with -Werror in the gate only because the gate's
+# reached it. The first form of this block took that away with the rest
+# (measured: 195 of release_mode's 199 compiles had -Werror before, 2 after),
+# so a warning in the release build would have failed nothing. A rig that runs
+# `make check-target` gives no WERROR, and its drivers build without it, as
+# before. MAKE stays: make
+# exports it, and smoke_make below reads it (M661). A variable a person exports
+# by hand before starting the tier is not make's doing and is left alone.
+# Clearing MAKEFLAGS alone was the first form of this, and it changed nothing
+# a driver's make saw: tests/smoke/make_inherit_lint.sh showed that at once.
+_jc_mf=${MAKEFLAGS-}
+case "$_jc_mf" in
+    *' -- '*) _jc_mf=${_jc_mf#* -- } ;;
+    *) _jc_mf= ;;
+esac
+if [ -n "$_jc_mf" ]; then
+    # An escaped character (a space inside a value) must not start a new word.
+    for _jc_n in $(printf '%s\n' "$_jc_mf" | sed -e 's/\\./_/g' | tr ' ' '\n' \
+                   | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p'); do
+        case "$_jc_n" in
+            CC|LD|AR|WERROR) ;;
+            *) unset "$_jc_n" ;;
+        esac
+    done
+fi
+unset MAKEFLAGS MFLAGS MAKELEVEL MAKEOVERRIDES _jc_mf _jc_n
+
 # --- TAP ---------------------------------------------------------------------
 T_PLAN=0; T_N=0; T_FAILED=0
 
@@ -603,8 +648,21 @@ with_deadline() {
             _WD_KILL_PROBED=1
             if timeout -k 1 1 true >/dev/null 2>&1; then _WD_KILL="-k 5"; else _WD_KILL=""; fi
         fi
-        # shellcheck disable=SC2086 -- _WD_KILL is deliberately word-split
-        timeout $_WD_KILL "$_wd_secs" "$@"
+        # 2026-12-07 (FreeBSD 15.1): -f when supported, so the deadline returns
+        # when the foreground child exits rather than after the run's process
+        # group drains. FreeBSD's timeout(1) without -f waits for the group,
+        # which holds a run until the very job the product ADOPTED (a
+        # backgrounded sleep) finishes on its own: harness_cmd_shellexit's
+        # elapsed read 31s against a < 10 bound, and bg_end_record's pgrep
+        # found the adopted sleep gone because the run had outlasted it. With
+        # -f the same cells return in ~1s and the job survives. Probed once
+        # per process, in the shape of the -k probe above.
+        if [ -z "$_WD_FORCE_PROBED" ]; then
+            _WD_FORCE_PROBED=1
+            if timeout -f 1 true >/dev/null 2>&1; then _WD_FORCE="-f"; else _WD_FORCE=""; fi
+        fi
+        # shellcheck disable=SC2086 -- _WD_FORCE and _WD_KILL are deliberately word-split
+        timeout $_WD_FORCE $_WD_KILL "$_wd_secs" "$@"
         return $?
     fi
     # `<&0` (M817; Dima Mellnik, macOS, which has no timeout(1)): without job

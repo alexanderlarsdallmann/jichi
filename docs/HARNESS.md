@@ -53,6 +53,7 @@ The standing caveat: jichi's own protections stop at one boundary, and "A comman
 | `notify` | P2 | deliver a gate verdict: the inbox note, the live-run inject, the digest line, the operator hook (built, M1152 H8) |
 | `watch` | P3 | the gate watcher: `gate` (one tick on a READY line) + `units` (the generated timer/service) (built, M1153 H9a; the section below) |
 | `gate run` | P3 | the gate RUN: five stage bodies (--stage ledger/verdict/sweep/ci/redfirst), the orchestrator (M1159) that runs them in order and says the verdict, gate units (M1159) |
+| review (the reviewer) | P3 | the landing's second opinion: a different model's review of the range the gate just judged -- advisory, never waited for (built, M1232 H14) |
 | outage | P3 | `page` / `page-watch` / `probe` / `park` / `restart` (M1213, H12): a model outage -- the section below |
 | checkin | P3 | the reboot check-in: what survives a reboot by itself and what needs a hand, read-only (built, M1224 H13 -- the section below) |
 | watchers | P3 | `status`, `gate`, `review`, `verify`, `probe` — not yet phased in a batch |
@@ -68,6 +69,7 @@ and `gate run` (M1154+M1159, H9b: the five stage bodies, each addressable on its
 `--stage`, and the orchestrator that runs them in sequence and says the verdict)
 and the outage verbs `page` / `page-watch` / `probe` / `park` / `restart` (M1213, H12: a model outage -- the section below)
 and `checkin` (M1224, H13: the reboot check-in -- the section below)
+and review (M1232, H14: the reviewer -- the section below)
 are built — every P2 command plus `watch`, `gate run`'s full run, the outage verbs, `checkin` and `land`/`approve` from P5; the
 port lands them batch by batch, H1 through H10, and this table is what a learner checks when one lands.
 `doctor` takes the global `--config <file>` option; it reports on the harness configuration in the
@@ -201,12 +203,15 @@ never happens:
    invisible to both the guard and the push, so the push lands at the stored URL;
 3. **the key scan** — the model key and the git token are read from the files the configuration
    names, at the moment of use (a secret that cannot be loaded is a refusal, fail-closed), and every
-   blob the push ADDS is scanned for the two secrets verbatim. The range is the pushed tips minus
+   blob the push ADDS is scanned for the two secrets verbatim. So is every commit the push adds
+   (its author lines and its message) and every directory (the file names in it): a secret is a
+   secret wherever it stands in what the push sends. The range is the pushed tips minus
    the remote's CURRENT tips — read by `git ls-remote <stored URL>` — because a push by URL does not
    advance the mirror's `refs/remotes/origin/*` (the tracking refs are stale by construction); a
    `.gz`'s decompressed content is not scanned (def-341);
 4. **the size check** — no blob version over 8 MiB, no push over 20 MiB (the reference's constants;
    the config knobs are def-342); a scan that resolves zero pushed tips is a refusal, not a pass;
+   then, when the config turns it on, **the identity check** (below);
 5. **the push** — `git -C <mirror> push -q <stored URL>` the refset `<br>/main` + `<br>/work/*`,
    through the M2 neutralisation + `core.hooksPath=/dev/null` (the guards are C logic, no hooks) +
    the credential-helper. `--force` is never on the argv, and `refs/kept/*` is pushed only when the
@@ -215,6 +220,66 @@ never happens:
    after a scan that never saw them. More pushed tips than the scan carries (24) is a refusal, never
    a silent drop. A non-fast-forward refusal is a FAILURE (exit 1, git's
    `(fetch first)` captured), unlike the fetch's report line.
+
+**The identity check (off by default).** A commit of the drive needs the operator's identity and
+three trailers, and the first check of that used to be the gate's ledger, hours after the push,
+when the commit could no longer be changed. With a dial set, the push applies the ledger's own
+rule (the section on `gate run` states it; one function serves both) to the commits it would
+add, before it pushes:
+
+| Config key | Judges | Values |
+|---|---|---|
+| `host.pushIdentity` | the commits `<br>/main` would add | `off` (absent), `warn`, `refuse` |
+| `host.pushIdentityWork` | the commits the `<br>/work/*` refset would add (and the kept refs with `pushKept`) | `off` (absent), `warn`, `refuse` |
+| `host.ledgerAddress` | the address every commit must carry | required when a dial is on (exit 2 without it) |
+| `host.ledgerModels` | the model-id prefixes a commit's `Jichi-Model` may begin with | required when a dial is on (exit 2 without it) |
+
+- **`refuse` holds back that kind of ref and nothing else.** With a bad commit on main, main is
+  left out of the push, the work refset still goes, and the push exits 1. The output names each
+  bad commit with the ledger's reasons and says how a commit that is not pushed is repaired
+  (`git commit --amend --trailer ...`; for a merge, `git merge --no-commit` and then
+  `git commit --trailer ...`).
+- **`warn` names the commit and pushes it.** That is the setting for work in progress, which
+  must leave the host.
+- **Main is judged against the remote's main,** not against everything the remote holds. A bad
+  commit that already sits on the remote under a work ref is still judged when a merge brings
+  it into main. On a first push, when the remote has no main, the drive's own work and kept
+  refs are left out of the exclusion for the same reason.
+- **The records branch is not judged:** its commits are machine snapshots without trailers, and
+  it is another verb's push.
+- **No accept file.** A commit the operator accepted is below the remote's main and is not
+  judged again.
+- **A word that is not `off`, `warn` or `refuse` is exit 2,** naming the word: a misspelt
+  `refuse` is never read as off. A commit that cannot be read is a refusal of the whole push.
+
+Driver: `tests/smoke/harness_mirror_push` cells 36 to 42.
+
+**What the check finds reaches the lead.** The check's lines are on the push's own output,
+which nobody reads while a drive runs. With main on `refuse` the lead would go on committing
+on a main that never leaves the host. So `push tick` asks the push what its identity check
+found and delivers it:
+
+- **A note in the drive's inbox and an inject into the live run,** by the machinery of
+  `notify` (below). The note is `<stamp>-push-<SHA8>.md` and begins `Host push (automatic,
+  <now>): `; it names every commit with the ledger's reasons and says what to do. It is not a
+  verdict of the gate: there is **no digest line and no `host.notifyCommand`** for it.
+  A push note never replaces a file: the stamp is to the minute, and when the name is taken
+  the note is written as `<stamp>-push-<SHA8>-2.md`, then `-3`.
+- **Once per new set of commits.** `<pushHome>/push-identity.state` holds the set that was told
+  last. The same set at the next tick sends nothing. A tick whose check finds nothing empties
+  the file, so a later fault is told again.
+- **The page says what happened.** When main was held back, the tick's PAGE line and
+  `host.pageCommand` get `jichi drive: main held back: N commit(s); first: <sha8> <reasons>`
+  in place of the general sentence, on the first failed tick, every sixth, and on the tick
+  that first sees a new set.
+- **A warning is told too.** With `warn` the commits are pushed and the tick succeeds; the
+  note is marked `WARNING (the commits were pushed)`, and there is no page.
+- **A note that cannot be delivered does not change the tick's exit code,** as a failed page
+  does not. The note is kept in `<pushHome>/push-identity.pending` and the next tick sends it
+  first. It has to be kept: with `warn` the commits are pushed by the very tick whose note
+  failed, so the next tick's check would find nothing left to name.
+
+Driver: `tests/smoke/harness_push_identity`.
 
 **The credential-helper** is the push's only secret channel, and it is a subcommand git spawns, not
 a shell script the mirror holds. The push child carries, in its env: the TOKEN FILE's path (a name,
@@ -226,7 +291,7 @@ the helper answer for a different project: a `get` with another host or path is 
 no `password=` line). `store` and `erase` read and discard stdin and print nothing. The token
 never appears on a command line, in a log, or in the mirror.
 
-The scans have a bounded input, and a bound that is reached is a REFUSAL, never a "partial scan, go ahead": the object listing and the batch-check listing each come back through a capped capture, and when a listing overflowed that cap (the reference constants: 8 MiB for the listing, so a push whose range is larger), the push used to proceed with every object past the cut invisible to BOTH the key scan and the size check -- a secret or an oversized blob could ride out unscanned. Each stage names itself in the refusal (which listing overflowed, and that the push is refused because an object past the cut would go out unscanned), the cap is not raised to make the range fit, and the refusal is the fence: a listing that overflows is one the drive's own pushes never need (the pushes stay small by their own bound), but a range past the cap is refused rather than sent partially scanned. The overflow shape itself is exercised by a test-only build the driver makes itself with a lowered cap -- every ordinary build is byte-identical (M1208 S4) -- and the test input stays in the driver, per SECURITY.md.
+The scans have a bounded input, and a bound that is reached is a REFUSAL, never a "partial scan, go ahead": the object listing and the batch-check listing each come back through a capped capture, and when a listing overflowed that cap (the reference constants: 8 MiB for the listing, so a push whose range is larger), the push used to proceed with every object past the cut invisible to BOTH the key scan and the size check -- a secret or an oversized blob could ride out unscanned. Each stage names itself in the refusal (which listing overflowed, and that the push is refused because an object past the cut would go out unscanned), the cap is not raised to make the range fit, and the refusal is the fence: a listing that overflows is one the drive's own pushes never need (the pushes stay small by their own bound), but a range past the cap is refused rather than sent partially scanned. The overflow shape itself is exercised by a test-only build the driver makes itself with a lowered cap -- every ordinary build is byte-identical (M1208 S4) -- and the test input stays in the driver, per SECURITY.md. The same holds for the read of ONE object. A file version, a commit or a directory is read through a capture of 64 MiB, and one that is 64 MiB or larger is not searched in part: the push is refused, and the refusal names the object and says that it is larger than the scan reads. This applies to `mirror push`, to `push backlog` and to `push records`; until 2026-12-04 the three searched the part they had read and reported no secret (`tests/smoke/harness_push_scan_whole` holds each case with objects of the real sizes).
 
 Driver: `tests/smoke/harness_mirror_push` (red-first, 31 cells).
 
@@ -386,7 +451,9 @@ construction and a config that names no host dir must not guess one.
   copy beside the recs dir is the reference, never the mutable `origin` name — and never with
   `--force`. It carries the key scan and **no size check**: the records are large by design, and a
   secret in a blob the push would add is refused (exit 1, the path named, the secret never
-  printed). This retires def-360 for the in-loop records push (the `drive` section).
+  printed). The scan itself has one bound: a records file of 64 MiB or more is refused, with its
+  path, because the scan reads less than that of one file and does not let out what it has not
+  read whole. This retires def-360 for the in-loop records push (the `drive` section).
 - **`push tick --config <f>`** — ONE locked host push: the team push (the built `mirror push`
   machinery, in process) then the records push; the tick's rc is the OR of the two, passed
   through (the oneshot service sees the failure). Under `<pushHome>/push.lock` it is a LOCK, not a
@@ -543,6 +610,57 @@ setup's git commands is single-quoted, the push repo path included. The ledger s
 accept list (no `--ledger-accept`, no `host.ledgerAccept`) works on an empty list; before 2026-11-13 it
 read and freed an uninitialised one (valgrind-measured; the verdict happened to be right).
 
+**The ledger's rule, and its accept file.** The ledger stage judges every commit of
+`<BASE>..<HEAD>`. A commit is good when its author and committer carry the ledger address, it has
+a `Jichi-Build` and a `Jichi-Model` trailer, every `Jichi-Model` value begins with a prefix the
+host allows (`host.ledgerModels`, below), and its `Co-Authored-By` lines are in order:
+
+- **Claude's line** (`Claude <model> <noreply@anthropic.com>`, any model name) is good. With any
+  other address it is a bad line.
+- **Any other line** (jichi's) must carry the ledger address.
+- **At least one line with the ledger address** is needed besides Claude's. Without one the
+  reason is `no-Co-Authored-By`, a missing trailer.
+- **A commit with Claude's lines alone** that changes only files under `docs/internal/` is
+  accepted and printed as such.
+
+A bad line is named in the reason `co-authored-by=[...]`, and only the bad lines are named.
+
+**Which models a commit may come from: `host.ledgerModels`, required.** It is a list of model-id
+prefixes, and a `Jichi-Model` value is allowed when it **begins** with one of them:
+
+```json
+"host": { "ledgerModels": ["jlu/"] }
+```
+
+- **A value that no prefix allows is the reason `model-not-allowed=<id>`,** one reason per value
+  (a commit can carry two, a lead's and a worker's). It cannot be accepted by the accept file.
+- **The stage refuses to run without the key** (exit 2, naming it), and so does `gate run`
+  before it touches anything. A list that was forgotten must not read as "every model".
+- **`"*"` allows any id.** A host that does not restrict models says so in its config.
+- **An exact id is a prefix of itself:** name one model by writing its whole id.
+- **No vendor's name is in the code.** Until 2026-11-28 the rule was a list of six vendor
+  prefixes in the source, the ones one gateway resells. It was a forbidden list where the
+  intent is an allowed one: it let a bare alias through (an id such as `tts-1-hd` holds no
+  vendor's name and can be billed), and every prefix nobody had thought of.
+- **What it is and is not:** it judges the trailer a commit carries. It finds an honest
+  mistake, such as a harness whose default model is a billed one. It does not stop a request;
+  what a run may call is decided by its own config and its key.
+
+The accept file (`--ledger-accept`, or `host.ledgerAccept`) holds one line per commit:
+`<full 40-hex id> <date> <reason>`. The first line whose first word is the commit's id decides,
+and the rest of the line is printed with the accepted commit. A short id never matches, and
+**a line that holds the id alone accepts nothing**: an accept has a reason. Only missing
+trailers can be accepted; a listed commit with a wrong address or a priced model stays bad, and
+its line says so.
+
+The stage is a port of the host gate's shell script, and the two are held together by a test:
+`tests/smoke/harness_gate_run` cell 117 runs `tests/tools/ledger_reference.sh` and the stage
+over the same commits and compares their output byte for byte. On 2026-11-28 that comparison
+found eight differences that the stage's own cells had not, because each of those cells
+described the port and not the script. The script takes the address and the allowed prefixes
+from its environment (`LEDGER_ADDR`, `LEDGER_MODELS`). The script reads trailers with git's
+`%(trailers:key=...)` format; on a git without it the cell is skipped.
+
 **The -O2 unit-stage witness (M1160, the H9b gate-RED).** The gate's sweep runs a fortified
 `-O2` unit stage in a FRESH clone (`make -j8 WERROR=1 CC=gcc OPT=-O2 test`); no container
 stage compiles at -O2 (the default build passes no -O, and the Makefile does not recompile
@@ -635,6 +753,10 @@ port's switch-over is recorded, and three gaps remain before the port can do all
   count and sleeps 300 s -- and starts the loop again. **`restart`** is the same gate plus the unit
   start WITHOUT the ready loop: the operator runs it after a re-pin, when the loop must come up on
   the new binary and the outage is assumed over.
+- **`park units`** (M1229, D9, H13): generates the systemd user units `jhp-park.service` and
+  `jhp-park.path` for the park verb's arming. The service runs `park --config <cfg> --interval 60`,
+  Type=oneshot, Nice=10, After=network-online.target, NO [Install] section. The path unit watches
+  the drive's STOP file and triggers the service. Use `-o <dir>` to write the units to files.
 
 Two gaps remain before a drive needs no person awake when the gateway dies: `page-watch` must
 create the STOP file, and something must start `park` (`page --park`
@@ -684,6 +806,39 @@ precedent.
 
 Driver: `tests/smoke/harness_checkin.sh` (red-first, 41 cells); the redactor's unit test
 is `test_redact`.
+
+## `review`: the landing's second opinion (M1232, H14)
+
+What it protects: the gate's verdict is one model's; a review adds a second opinion before the
+operator acts on a green. The gate's verdict stands on its own; the review is advisory and never
+blocks a landing, never changes a verdict, and never waits.
+
+The gate's verdict is one model's. The reviewer runs a second one (`host.reviewModel`, default
+`qwen27b`) on the SAME range with the gate's known-flaw list built into its prompt (the prompt is a
+compiled constant in `src/harness/jc_harness_review.c`, byte-for-byte `reviewer-prompt.txt`, whose
+in-tree copy stays in `docs/internal/`). It prints one verdict per flaw — `HOLDS`, `WEAK`, `WRONG`
+or absent — plus the r12 summary line (`caught N of the known flaws`). The three surfaces:
+
+- `jichi-harness review <base> <head> [label]` runs the reviewer once in a scratch clone of the
+  host's push.git, writes its own config copy with the key redacted out (the r9 canary), and a
+  `meta.txt` with the model/stamp.
+- `review calibrate <base> <head>` measures the model against TWO known flaws, M1120 C-08 and
+  M1123-f1, and prints exactly the `caught N of 2 known flaws (...)` line, rc 0 only when it caught
+  both.
+- `review note <base> <head> <batch> --inbox <dir>` delivers through the notify port: the ONE-line
+  note with the reference's byte-for-byte title — `INDEPENDENT REVIEW (advisory: ...) of BATCH
+  <batch> at <sha8>: <summary>. Rows: <the M-numbered verdict lines, capped 12, or 'none found'>.
+  The full review is attached...` — the review file attached, plus the best-effort copy to
+  `gate/<sha8>/review.md`; the rc propagates but NEVER changes a verdict.
+
+The gate's g1 step: when `gate/REVIEW_ON` exists the gate run STARTS the review as its own detached
+step (the port's `host.reviewRun` command, argv `<master> <full> <batch>`, the gate returns without
+waiting -- the start rc is what the gate sees), and the GREEN note carries `review: started
+jhd-review-<s8>` (or `review: could not be started`) as its own joined line; advisory means: a
+failed review leaves a GREEN gate GREEN.
+
+The container stand-in is a scripted reviewer (argv/env/`REVIEW.md` witness) and a local bare
+push.git; the host runs the real one beside the port before the switch-over (PLAN section 6).
 
 ## The settings (env, `JICHI_HARNESS_`)
 

@@ -170,7 +170,16 @@ remote:
    `git ls-remote <stored URL>`, because a push by URL never updates the
    mirror's tracking refs, which are therefore stale by construction. A hit
    exits 1 naming the *path*, never the content. Finding no tip to push is a
-   refusal too.
+   refusal too. The scan does not stop at file contents: it reads every commit
+   the push would add (its author lines and its message) and every directory
+   (the file names in it), because a secret is a secret wherever it stands in
+   what a push sends. And it reads each of them whole or not at all: a file
+   version, a commit or a directory of 64 MiB or more is not searched in part,
+   the push is refused and names it. (Until 2026-12-04 the names came from the
+   object listing, which leaves out a file whose content the remote already
+   has; only the first 48 commits were opened; and an object longer than the
+   read was searched as far as the read went.
+   `tests/smoke/harness_push_scan_whole.sh` holds each case.)
 5. **The size check** (`size_check`), over the same tips: no file version over
    8 MiB, no push over 20 MiB.
 6. **The push**: `git push -q <stored URL>` with the two refspecs, by the URL

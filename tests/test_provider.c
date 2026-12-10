@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void test_m1286_instream_citation_tooth(void); /* M1286 (ireko course 4c) */
+
 static void feed(struct jc_provider *p, struct jc_message *out, int *done,
                  const char *event, const char *data)
 {
@@ -45,7 +47,9 @@ static void make_model(struct jc_model_cfg *m, char *provider, char *model)
     memset(m, 0, sizeof(*m));
     m->provider = provider;
     m->model = model;
-    m->api_base = NULL;
+    /* an entry needs an address (2026-11-28: no backend has a home of its own);
+     * nothing here connects, a request is only BUILT */
+    m->api_base = (char *)"http://127.0.0.1:1/v1";
     m->api_key = (char *)"test-key";
     m->temperature = -1.0;
     m->max_tokens = 0;
@@ -1727,8 +1731,193 @@ static void test_provider_sse_node_cap_refusal(void)
     JC_CHECK(cJSON_jc_get_max_nodes() == oldcap);
 }
 
+/* M1286 (ireko course 4c): the in-stream error feature is M914 on master.
+ *
+ * The batch-12 commit carried the number M909 onto its branch; the port onto
+ * master was renumbered M914 because batch 12's numbers were taken ("an error
+ * inside a 200 stream fails the call, both dialects", docs/ROADMAP.md). The
+ * elision feature that took M909 on master is "the mid-turn argument elision
+ * writes a claim ticket" -- a DIFFERENT feature, and its citations stay M909.
+ * The in-stream code still cited M909 everywhere, naming the elision ticket
+ * instead of the feature. This tooth pins the rename: every renamed site's
+ * anchor (unique in its file) is followed within 60 chars by M914, with no
+ * M909 in that window; the elision-ticket sites and the M909 population stay
+ * put.
+ *
+ * Reader idiom M1281: fopen/fread each file into a static buffer, NUL-
+ * terminate, strstr. jc_agent.c is 409 KB -> 512 KB buffer; the other six
+ * source files and the two doc pages are <= 96 KB -> one reused 128 KB
+ * buffer. C89: declarations at block top, no long long. */
+
+/* M1286: count non-overlapping occurrences of `needle` in `hay`. */
+static size_t m1286_count(const char *hay, const char *needle)
+{
+    const char *p = hay;
+    size_t n = 0;
+
+    for (;;) {
+        p = strstr(p, needle);
+        if (p == NULL)
+            break;
+        n++;
+        p++;
+    }
+    return n;
+}
+
+/* M1286: slurp `path` into a caller-sized static buffer (one NUL headroom). */
+static char *m1286_slurp(const char *path, char *buf, size_t size)
+{
+    FILE *f = fopen(path, "rb");
+    size_t got;
+
+    if (f != NULL) {
+        got = fread(buf, 1, size - 1, f);
+        fclose(f);
+        buf[got] = '\0';
+    } else {
+        buf[0] = '\0';
+    }
+    return buf;
+}
+
+/* M1286: `anchor` is unique in `hay`, and the 60-char window after it holds
+ * `want` (the number the site now cites) and never `forbid` (the old one).
+ * The window is the comment's own width: the number sits a few chars ahead
+ * of the anchor text on the same comment line. */
+static int m1286_anchors(const char *hay, const char *anchor,
+                         const char *want, const char *forbid)
+{
+    const char *a;
+    const char *q;
+
+    a = strstr(hay, anchor);
+    if (a == NULL || m1286_count(hay, anchor) != 1)
+        return 0;
+    a += strlen(anchor);
+    q = strstr(a, want);
+    if (q == NULL || q - a > 60)
+        return 0;
+    if (strstr(a, forbid) != NULL && strstr(a, forbid) - a <= 60)
+        return 0;
+    return 1;
+}
+
+static void test_m1286_instream_citation_tooth(void)
+{
+    static char agent[512 * 1024]; /* src/chat/jc_agent.c is 409 KB */
+    static char small[128 * 1024]; /* the rest fit in 128 KB and reuse it */
+    char *h;
+    const char *agent_file = "src/chat/jc_agent.c";
+
+    h = m1286_slurp(agent_file, agent, sizeof agent);
+    JC_CHECK(h[0] != '\0');
+    /* A1..A8: the eight in-stream sites of jc_agent.c (RED pre-fix: M914
+     * absent, the anchor's window still carries M909). */
+    JC_CHECK(m1286_anchors(h, "an in-stream engine error",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "reclassifies exactly like any",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "char stream_err[512];", "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "jc_http_fail_class(0, 0, 1, 0, 0, 0, 0)",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "if a provider error was detected",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "mark the failure class via the classifier",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "add_text(o, \"transport\", transport_err, 0)",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "} else if (stream_err[0] != '\\0') {",
+                           "M914", "M909"));
+    /* G1 (control, GREEN pre- and post-fix): the elision ticket keeps M909. */
+    JC_CHECK(m1286_count(h, "the M348/M909 shape") == 1);
+    /* H1 (population guard, RED pre-fix: nine M909 before the rename).
+     * Asserts the POST-fix population, so the red commit (the unfixed
+     * source) fails it and the fix commit passes: after the rename the ONLY
+     * M909 left in jc_agent.c is the elision ticket at :7259. */
+    JC_CHECK(m1286_count(h, "M909") == 1);
+
+    h = m1286_slurp("src/net/jc_http.c", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "if (http_status > 0) {", "M914", "M909")); /* B1 */
+
+    h = m1286_slurp("src/provider/jc_provider_openai.c", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "cJSON_Parse(ev->data)", "M914", "M909")); /* C1 */
+    JC_CHECK(m1286_anchors(h, "tool-call arguments were lost", "M914", "M909"));
+
+    h = m1286_slurp("src/provider/jc_provider_anthropic.c", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "strcmp(type, \"error\") == 0", "M914", "M909"));
+
+    h = m1286_slurp("src/provider/prov_internal.h", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "char             stream_err[512];",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "int jc_prov_stream_started(struct jc_provider *self);",
+                           "M914", "M909"));
+
+    h = m1286_slurp("src/chat/jc_compact.c", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    /* G2 (control, GREEN pre- and post-fix): both elision-ticket fallbacks
+     * still cite M909. */
+    JC_CHECK(m1286_count(h, "falls back to the M909 ticket") == 2);
+    /* H2 (control, GREEN pre- and post-fix): the compact M909 population is
+     * untouched. */
+    JC_CHECK(m1286_count(h, "M909") == 2);
+
+    h = m1286_slurp("docs/TELEMETRY.md", small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "when the server sent its error inside a 200 stream",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "an error inside a stream that began with a 2xx status",
+                           "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "## Errors inside a stream", "M914", "M909"));
+    JC_CHECK(m1286_anchors(h, "run fails as it would on the 400. Before",
+                           "M914", "M909"));
+
+    h = m1286_slurp("docs/analysis/2026-10-08-review-01-the-agent-loop.md",
+                    small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    JC_CHECK(m1286_anchors(h, "(see N4 for the other).", "M914", "M909"));
+
+    h = m1286_slurp("docs/reading/ireko-02-boxes-inside-boxes.md",
+                    small, sizeof small);
+    JC_CHECK(h[0] != '\0');
+    /* F1 (RED pre-fix): the stale "the number it had on its branch" clause is
+     * gone after the reword, and the ROADMAP fact survives it. */
+    JC_CHECK(strstr(h, "the number it had on its branch") == NULL);
+    JC_CHECK(strstr(h, "records it as M914") != NULL);
+}
+
+/* 2026-11-28: no backend has a home of its own. Each used to fall back to its
+ * vendor's host when the entry stated no address; the factory refuses now, as
+ * it refuses an unknown dialect, and a caller prints jc_config_provider_problem. */
+static void test_no_address_no_provider(void)
+{
+    struct jc_model_cfg m;
+    struct jc_provider *p;
+    static char *const DIALECTS[] = { (char *)"openai", (char *)"anthropic" };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        make_model(&m, DIALECTS[i], (char *)"some-model");
+        m.api_base = NULL;
+        JC_CHECK(jc_provider_create(&m) == NULL);
+        m.api_base = (char *)"";
+        JC_CHECK(jc_provider_create(&m) == NULL);
+        m.api_base = (char *)"http://127.0.0.1:1/v1";   /* the control */
+        p = jc_provider_create(&m);
+        JC_CHECK(p != NULL);
+        if (p != NULL) {
+            p->vt->free(p);
+        }
+    }
+}
+
 void test_provider(void)
 {
+    test_no_address_no_provider();
     test_no_house_dialect();
     test_provider_stream_caps();   /* M1090 (A-07) */
     test_provider_sse_node_cap_refusal();   /* M1094 (G3) */
@@ -1748,4 +1937,5 @@ void test_provider(void)
     test_prefix_stable_across_turns();
     test_elided_args_marker_roundtrip();
     test_stream_error();
+    test_m1286_instream_citation_tooth();   /* M1286 (ireko course 4c) */
 }

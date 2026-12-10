@@ -95,6 +95,56 @@ void test_relay(void)
     a = relay_decide(&s, &c, &st, &r);
     JC_CHECK(a == JC_RELAY_CONTINUE && r == JC_RELAY_NONE);
 
+    /* --- E3 with LARGE numbers (the threadwork review, F35) ----------------
+     * The comparison was made in int: both products were narrowed before
+     * they were compared, so a count above 21,474,836 wrapped. With a window
+     * of 1,000,000 a server count of 30,000,000 did NOT fire the safety net,
+     * a window of 30,000,000 fired it at 3 percent, and the largest long (what
+     * a server's 1e300 is clamped to) overflowed the multiplication. The
+     * count is a number a SERVER sends. */
+    memset(&st, 0, sizeof st);
+    s = sig_init(); s.limit = 1000000;
+    s.server_tokens = 21474836;            /* the last count that fitted */
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_HAND_OVER && r == JC_RELAY_HARD_LIMIT);
+    s.server_tokens = 21474837;            /* one more: the product left int */
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_HAND_OVER && r == JC_RELAY_HARD_LIMIT);
+    s.server_tokens = 30000000;            /* thirty times the window */
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_HAND_OVER && r == JC_RELAY_HARD_LIMIT);
+    s = sig_init(); s.limit = 30000000;    /* a window above 23.8 million */
+    s.server_tokens = 900000;              /* 3 percent of it */
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_CONTINUE && r == JC_RELAY_NONE);
+    s.server_tokens = 27000000;            /* exactly 90 percent */
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_HAND_OVER && r == JC_RELAY_HARD_LIMIT);
+    s.server_tokens = 26999999;
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_CONTINUE && r == JC_RELAY_NONE);
+    /* The largest long, with a 32-bit long as well: no product leaves its type. */
+    s = sig_init(); s.limit = 1000000; s.server_tokens = LONG_MAX;
+    a = relay_decide(&s, &c, &st, &r);
+    JC_CHECK(a == JC_RELAY_HAND_OVER && r == JC_RELAY_HARD_LIMIT);
+
+    /* --- the count as the loop keeps it (F35) -----------------------------
+     * A server's usage numbers are doubles. What is kept is a count between
+     * 0 and a thousand million. */
+    JC_CHECK(jc_relay_prompt_count(0.0) == 0);
+    JC_CHECK(jc_relay_prompt_count(-5.0) == 0);
+    JC_CHECK(jc_relay_prompt_count(-1e300) == 0);
+    JC_CHECK(jc_relay_prompt_count(123456.0) == 123456L);
+    JC_CHECK(jc_relay_prompt_count(123456.9) == 123456L);
+    JC_CHECK(jc_relay_prompt_count(999999999.0) == 999999999L);
+    JC_CHECK(jc_relay_prompt_count(1000000000.0) == JC_RELAY_PROMPT_MAX);
+    JC_CHECK(jc_relay_prompt_count(1e300) == JC_RELAY_PROMPT_MAX);
+    {
+        double zero = 0.0;
+        JC_CHECK(jc_relay_prompt_count(zero / zero) == 0);          /* NaN */
+        JC_CHECK(jc_relay_prompt_count(1.0 / zero) == JC_RELAY_PROMPT_MAX);
+    }
+
     /* --- E1: the unrelieved streak, counted and reset by state -----------
      * ONE unrelieved pass does not hand over; TWO consecutive do. A round
      * WITHOUT pressure resets the streak; a pressured round that reached its

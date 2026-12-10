@@ -49,6 +49,7 @@ Guards and ergonomics:
   returns git's own summary (the `[branch sha] message` line + stat) so the
   model sees the new commit; a failure (e.g. *nothing to commit*) comes back as
   git's stderr with `is_error` set.
+- `git_commit` adds the trailers the config names, and only those (below).
 - `git_add` requires either `paths` (staged after a `--` separator, so a path
   can't be read as an option) or `all: true`.
 - `git_branch` switches by default; `create: true` makes the branch from HEAD and
@@ -57,6 +58,48 @@ Guards and ergonomics:
 
 Deliberately **out of scope** (network / conflict risk): `push`, `pull`,
 `merge`, `rebase`, `tag`. Use `run_terminal_command` for those if needed.
+
+### Commit trailers the tool writes itself
+
+A commit an agent makes often needs its attribution at the end of the message: who
+co-authored it, which build, which model. A model that has to type those lines
+forgets one or misspells an address. Two config keys, **both absent by default**, let
+the tool write them:
+
+```json
+{
+  "commitTrailers":       ["Co-Authored-By: jichi {version} <you@example.com>"],
+  "commitTrailersUnique": ["Jichi-Build: {build}", "Jichi-Model: {model}"]
+}
+```
+
+- **Absent means nothing is added.** No address reaches a commit unless you wrote it
+  into a config. With neither key set the tool runs `git commit -m`, as it always did.
+- **Each entry is one trailer line, `Key: value`.** jichi fills three placeholders:
+  `{version}`, `{build}` (both as `jichi --version` prints them) and `{model}`, the
+  id of the model whose reply held the tool call. Anything else is copied.
+  A build made from an archive, with no repository beside it, carries no build
+  revision (`jichi --version` prints no `build:` line): there a line that asks for
+  `{build}` is refused, and nothing is committed.
+- **`commitTrailers` may stand beside another line of its key.** A message that
+  already names a person as co-author keeps that line, and jichi's goes beside it. A
+  line the message already carries word for word is not written twice.
+- **`commitTrailersUnique` must end up as the only line of its key.** If the message
+  already carries that key with another value, **nothing is committed** and the
+  tool's result says so; the model sends the message again without the line.
+- **git places the lines,** not jichi: one block at the end, a blank line before it.
+  The tool then reads the result back, and if a configured line is not there, it does
+  not commit. A commit without the attribution you asked for is not made.
+- **At most six lines** in the two lists together. A value with a line break in it is
+  refused: git would read it as a second trailer.
+- **A project's own config sets these keys only once you trust the project.**
+  `jichi trust` shows the lines word for word before it applies them, and a later
+  edit of that file asks again. A cloned repository cannot put an address on your
+  commits unseen.
+
+What this does not reach: a `git commit` the model types into the shell, and every
+merge, cherry-pick and revert. The tool's description tells the model not to write
+the configured lines itself.
 
 These touch the **user's** repository, independent of the snapshot shadow repo
 behind `/undo` — so `/undo` still reverts file changes, while these record them

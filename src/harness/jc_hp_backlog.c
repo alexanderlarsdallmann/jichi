@@ -79,6 +79,7 @@
 #include "jc_harness_push.h"
 #include "jc_harness_config.h"
 #include "jc_mem.h"
+#include "jc_path.h"   /* jc_self_exe: the harness's own path */
 #include "jc_snprintf.h"
 #include "jc_str.h"
 #include "jc_vec.h"
@@ -88,7 +89,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>       /* the log stamp (the reference's date '+%F %T %z') */
-#include <unistd.h>     /* readlink /proc/self/exe (the harness's own path) */
 
 #define BACKLOG_PATH_CAP   4352   /* local mirror of jc_harness_push.c PATH_CAP */
 #define BACKLOG_SMALL_CAP  (256 * 1024)    /* is-ancestor / rev-parse / -t / -s */
@@ -111,16 +111,39 @@ backlog_refuse(const char *fmt, ...)
     fflush(stderr);
 }
 
+/* timegm, which the build's _POSIX_C_SOURCE does not expose: the same
+ * days-from-civil arithmetic as jc_hp_tick.c's tick_utc_from_tm. */
+static time_t
+backlog_utc_from_tm(const struct tm *tmv)
+{
+    long y = tmv->tm_year + 1900;
+    long m = tmv->tm_mon + 1;
+    long d = tmv->tm_mday;
+    long era, yoe, doy, doe, days;
+    y -= (m <= 2) ? 1 : 0;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153L * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    days = era * 146097 + doe - 719468;
+    return (time_t)(days * 86400L + tmv->tm_hour * 3600L
+                    + tmv->tm_min * 60L + tmv->tm_sec);
+}
+
 /* The log stamp, the reference's `date '+%F %T %z'` without a date child:
- * strftime for the local wall clock, then %z's +HHMM offset appended
- * (the driver's runlog only needs the line text, not the stamp, so a
- * best-effort stamp is fine; a failed localtime falls back to a bare date). */
+ * strftime for the local wall clock, then the offset as +HHMM. The offset is
+ * the local wall clock READ AS UTC, minus now, as the tick computes it. (F55:
+ * it was `difftime(t, mktime(localtime(t)))`. mktime undoes localtime, so that
+ * difference is 0 in every zone, and every line said +0000 behind a local
+ * time. The digits were then formed from minutes as if they were seconds.) */
 static void
 backlog_stamp(char *out, size_t cap)
 {
     time_t t;
     struct tm tmv;
-    int off_min;
+    long off;   /* seconds: local = UTC + off */
+    long mag;
+    int oh, om;
     size_t n;
 
     out[0] = '\0';
@@ -132,25 +155,25 @@ backlog_stamp(char *out, size_t cap)
         memset(&tmv, 0, sizeof tmv);
         tmv.tm_year = 70; tmv.tm_mon = 0; tmv.tm_mday = 1;
         tmv.tm_hour = 0; tmv.tm_min = 0; tmv.tm_sec = 0;
-        off_min = 0;
+        off = 0;
     } else {
-        time_t utc = mktime(&tmv);   /* mktime: the local wall clock's epoch */
-        double dd = difftime(t, utc);
-        off_min = (int)(dd / 60.0);  /* local is UTC + off_min */
+        off = (long)backlog_utc_from_tm(&tmv) - (long)t;
     }
     n = strftime(out, cap, "%Y-%m-%d %H:%M:%S", &tmv);
     if (n == 0) {
         out[0] = '\0';
         return;
     }
-    if (cap > n + 7) {
-        int mag = (off_min < 0) ? -off_min : off_min;
+    mag = (off < 0) ? -off : off;
+    oh = (int)(mag / 3600);
+    om = (int)((mag % 3600) / 60);
+    if (oh < 100 && cap > n + 7) {
         out[n] = ' ';
-        out[n + 1] = (off_min < 0) ? '-' : '+';
-        out[n + 2] = (char)('0' + mag / 3600 / 10);
-        out[n + 3] = (char)('0' + mag / 3600 % 10);
-        out[n + 4] = (char)('0' + mag / 60 % 10);
-        out[n + 5] = (char)('0' + mag % 10);
+        out[n + 1] = (off < 0) ? '-' : '+';
+        out[n + 2] = (char)('0' + oh / 10);
+        out[n + 3] = (char)('0' + oh % 10);
+        out[n + 4] = (char)('0' + om / 10);
+        out[n + 5] = (char)('0' + om % 10);
         out[n + 6] = '\0';
     }
 }
@@ -415,6 +438,14 @@ backlog_checks(const char *pushgit, const char *tip_sha40,
                 return 1;
             }
             olen = (int)strlen(content);   /* printed text: no NUL inside */
+            /* jc_hp_git_run hands over at most cap - 1 bytes. A commit or a
+             * directory that fills them was cut, or is exactly that long:
+             * either way the scan cannot say it read all of it, and the step
+             * is refused (2026-12-04: a commit of 66 MiB with a secret in
+             * its last line went out as a step, by effect). */
+            if (olen >= BACKLOG_BLOB_CAP - 1) {
+                return 1;
+            }
             if ((model_key_len > 0 &&
                  jc_hp_bytes_contains(content, olen, model_key,
                                       model_key_len)) ||
@@ -568,18 +599,15 @@ backlog_stored_origin_url(const char *mirror, const char *base_hint,
     return NULL;
 }
 
-/* The harness's own executable path (readlink /proc/self/exe, the M1053
+/* The harness's own executable path (jc_self_exe, the M1053
  * idiom): the credential.helper flag needs its absolute path. */
 static int
 backlog_self_exe(char *out, size_t cap)
 {
     char buf[BACKLOG_PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -750,8 +778,8 @@ jc_harness_push_backlog_run(const char *config_path, const char *positional,
     /* The harness's own path, resolved BEFORE the steps: the push/fetch
      * children need the credential helper's absolute path. */
     if (!backlog_self_exe(harness_path, sizeof harness_path)) {
-        backlog_refuse("could not resolve the harness's own path (readlink "
-                       "/proc/self/exe failed); the step's push cannot name "
+        backlog_refuse("could not resolve the harness's own path (jc_self_exe "
+                       "failed); the step's push cannot name "
                        "the credential helper; refused");
         jc_vec_free(&tips);
         return 1;
@@ -951,6 +979,33 @@ jc_harness_push_backlog_run(const char *config_path, const char *positional,
             if (jc_snprintf(line, sizeof line, "push %s", t)
                 < (int)sizeof line) {
                 backlog_log(log_path, line);
+            }
+        }
+        /* The identity check, BEFORE the scans and the push (F54). The tick's
+         * push holds main back for a commit without the identity or the
+         * trailers; this command moves the same ref and did not ask. Each
+         * step is judged over its own range, the remote's main to the TIP,
+         * with the tick's dial and rule: an earlier step that was judged
+         * stands, the refused one and those after it are not pushed, and
+         * their commits can still be amended, since nothing of them has left
+         * the host. */
+        {
+            int nbad = 0;
+            int irc = jc_hp_identity_judge_tip(pushgit, tip_sha40,
+                                               remote_valid ? remote_sha40
+                                                            : NULL,
+                                               cfg.drive_branch_prefix, &cfg,
+                                               e_global, e_system, a, &nbad);
+            if (irc != 0) {
+                char line[700];
+                if (jc_snprintf(line, sizeof line,
+                                "the identity check refused %s (%d commit(s) "
+                                "named on the command's output): stop", t,
+                                nbad) < (int)sizeof line) {
+                    backlog_log(log_path, line);
+                }
+                jc_vec_free(&tips);
+                return irc == 2 ? 2 : 1;
             }
         }
         {

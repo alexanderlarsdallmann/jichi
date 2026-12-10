@@ -80,7 +80,8 @@ the code. `push_refuse_host` exists twice. The `readlink("/proc/self/exe")`
 lookup appears in four of the push files under three names. The
 `date '+%F %T %z'` stamp is built in six places in `src/harness/`; three of them
 are the drive's `stamp_of`, the tick's `tick_ts` and the backlog's
-`backlog_stamp`. This chapter's Try it shows two of those three disagreeing.
+`backlog_stamp`. Until 2026-12-04 two of those three disagreed, and this chapter's
+Try it showed it; check-yourself question 5 keeps the story.
 
 One more reading habit: the comment above the five prototypes in
 `include/jc_harness_push.h` still says the `records`, `tick` and `backlog`
@@ -153,7 +154,7 @@ reads as 0) and writes the verdict:
         fails++;
         tick_write_state(state_path, fails);
         ...
-        if (fails == 1 || fails % 6 == 0) {
+        if (fails == 1 || fails % 6 == 0 || id_new) {
 ```
 
 On success the line is `TICK ok | <last push.log line>`, plus
@@ -165,6 +166,32 @@ sixth after it, the tick also writes
 and runs `host.pageCommand` with that message as its last argument. At a
 twenty-minute schedule, "every sixth" is about once every two hours: the
 operator hears about the first failure at once, and is reminded, not flooded.
+
+**When the push held main back for a commit's identity.** The third condition in
+that `if`, `id_new`, belongs to the push's identity check (`host.pushIdentity`):
+before the push, it judges the commits main would add by the gate ledger's own
+rule, and with `refuse` a bad commit keeps main on the host. Its lines are on the
+push's output, which nobody reads while a drive runs, so
+`src/harness/jc_hp_tick.c:tick_identity_deliver` carries them further:
+
+- **To the lead:** a note in the drive's inbox and an inject into the live run,
+  by `notify`'s machinery (chapter 7). The note names every commit with its
+  reasons and says how a commit that is not pushed is repaired.
+- **Once per new set.** `<pushHome>/push-identity.state` holds the set of commits
+  that was told last. The same set at the next tick sends nothing, and that is
+  the reason for the state file: the commits are still there because nobody has
+  repaired them yet, and a note every tick would bury the inbox. A tick whose
+  check finds nothing empties the file.
+- **To the operator:** the page then reads
+  `jichi drive: main held back: N commit(s); first: <sha8> <reasons>`, and it
+  fires on the tick that first sees a new set as well, which is what `id_new`
+  adds to the condition.
+
+A delivery that fails does not change the tick's exit code, exactly as a failed
+page does not: the tick's job is the push. The note is kept in
+`<pushHome>/push-identity.pending` and sent first at the next tick. Without that
+file a warning could be lost for good: with `warn` the commits are pushed by the
+tick whose note failed, and the next tick's check has nothing left to name.
 
 `tick_run_page` splits the configured command on spaces and tabs (no shell, no
 quoting), appends the message as one more argument, and runs it with a 30-second
@@ -367,7 +394,7 @@ Persistent=true
 WantedBy=timers.target
 exit 1
 2026-11-13 12:00:41 +0100 push: end rc=1
-2026-11-13 12:00:41 +0000 backlog: the fetch of the remote's team refs failed (rc=128): stop
+2026-11-13 12:00:41 +0100 backlog: the fetch of the remote's team refs failed (rc=128): stop
 ```
 
 Three things to read in it. One page for three failures, at #1; the stub
@@ -376,8 +403,9 @@ visible, shows the two pushes refusing with exit 2 and the tick folding each
 into its own exit 1. The backlog stopped at its very first step, the refresh
 fetch, because the stored URL points at a repository that does not exist. And
 the last two `push.log` lines were written in the same second on one machine,
-yet their zones disagree: the tick's line carries this machine's offset
-(`+0100` here), the backlog's says `+0000`. Check-yourself question 5 asks why.
+and carry the same offset (`+0100` here; yours is your machine's). Until
+2026-12-04 the backlog's line said `+0000` behind the same local time: one
+moment, two zones, in one file. Check-yourself question 5 asks why.
 
 The real thing, against local bare repositories and canary secrets, is in the
 smoke drivers. Each header lists its cells and what makes each one red:
@@ -466,9 +494,11 @@ beside it; when there is an instrument, run under it.
    differs from the live one. What does the tick exit with, and why not 2?
 4. A host block has no `pushOnCalendar`. What does `push units` do, and why
    does it not fall back to a sensible default such as every twenty minutes?
-5. In the Try it, why does the backlog's `push.log` line say `+0000` while the
-   tick's lines carry this machine's offset? Read
-   `src/harness/jc_hp_backlog.c:backlog_stamp`.
+5. Until 2026-12-04 the backlog's `push.log` line said `+0000` while the tick's
+   lines carried the machine's offset. The old stamp computed the offset as
+   `difftime(t, mktime(&tmv))`, with `tmv` from `localtime_r(&t, ...)`. Why is
+   that 0 in every zone, and what does
+   `src/harness/jc_hp_backlog.c:backlog_stamp` do now?
 
 <details>
 <summary>Answers</summary>
@@ -488,20 +518,24 @@ beside it; when there is an instrument, run under it.
    minute, and only the operator knows the other drive's schedule. A built-in
    default would give every drive the same one, which is exactly the
    collision.
-5. `backlog_stamp` computes the offset as `difftime(t, mktime(&tmv))`, where
-   `tmv` came from `localtime_r(&t, ...)`. `mktime` reads its argument as local
-   time, so it returns `t` itself and the difference is always 0: the stamp
-   prints the local wall clock with `+0000`. The tick's `tick_ts` and the drive's
-   `stamp_of` instead read the local wall clock *as UTC* (`tick_utc_from_tm`)
-   and subtract `t`, which gives the real offset. On a machine whose zone is UTC
-   the three agree, which is the one place the backlog stamp is right. (Reading
-   on, a non-zero offset would still print wrong: `off_min` holds minutes, but
-   the digits are cut from it as if it held seconds, `mag / 3600`.)
+5. `mktime` reads its argument as local time, so `mktime(&tmv)` returned `t`
+   itself and the difference was always 0: the stamp printed the local wall
+   clock with `+0000`. On a machine whose zone is UTC that happened to be right,
+   which is why a test on such a machine could not see it. (Reading on, a
+   non-zero offset would still have printed wrong: the variable held minutes,
+   and the digits were cut from it as if it held seconds, `mag / 3600`.) The
+   stamp now does what the tick's `tick_ts` and the drive's `stamp_of` do: it
+   reads the local wall clock *as UTC* and subtracts `t`, which gives the real
+   offset, in seconds. `tests/smoke/harness_push_backlog.sh`, cell 11, runs the
+   command under two forced zones and compares each line's offset with what
+   `date +%z` says there.
 
 ```c src/harness/jc_hp_backlog.c:backlog_stamp
-        time_t utc = mktime(&tmv);   /* mktime: the local wall clock's epoch */
-        double dd = difftime(t, utc);
-        off_min = (int)(dd / 60.0);  /* local is UTC + off_min */
+        off = (long)backlog_utc_from_tm(&tmv) - (long)t;
+...
+    mag = (off < 0) ? -off : off;
+    oh = (int)(mag / 3600);
+    om = (int)((mag % 3600) / 60);
 ```
 
 </details>

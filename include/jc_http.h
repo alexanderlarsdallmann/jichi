@@ -385,6 +385,15 @@ void jc_http_describe_failure(const char *curl_err, int timed_out, int connected
 void jc_http_describe_redirect(long status, const char *location,
                                char *buf, jc_size cap);
 
+/* Does this build have a network transport at all? 1 when it was built with
+ * libcurl, 0 when jc_http_perform and jc_http_stream are the stubs that only
+ * say "built without libcurl". For callers that decide whether a failed
+ * request is worth trying again: without a transport the next try fails the
+ * same way, and a model call was retried four times with back-off, 7.6 s in
+ * all, before the run gave up (the review of 2026-11-24, F32). Unit-tested in
+ * both builds. */
+int jc_http_available(void);
+
 jc_status jc_http_global_init(void);
 void      jc_http_global_cleanup(void);
 

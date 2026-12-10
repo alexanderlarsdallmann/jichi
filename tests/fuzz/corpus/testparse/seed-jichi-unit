@@ -1,0 +1,2 @@
+  FAIL tests/test_x.c:62: a == b
+38280 checks, 1 failures

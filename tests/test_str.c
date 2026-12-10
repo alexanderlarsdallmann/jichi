@@ -258,6 +258,65 @@ void test_sb_reserve_bounds(void)
     jc_sb_free(&b);
 }
 
+/* REL-0160d (2026-12-09): jc_sb_reserve_within, the collect buffer's growth
+ * stopping AT its ceiling. jc_http's collect buffer filled to its 32 MiB
+ * ceiling doubled to 64 MiB for the terminator; where realloc copies
+ * (FreeBSD's jemalloc) both blocks were resident together. The same shape at
+ * a small scale: a 1000-byte ceiling, filled in 10-byte appends. */
+void test_sb_reserve_within(void)
+{
+    struct jc_sb b;
+    int i;
+    int over = 0;
+
+    /* 1. Filling to the ceiling to the byte never takes the capacity past it.
+     * Plain doubling ends at 1024 here (64 -> ... -> 1024 for need 1001). */
+    jc_sb_init(&b);
+    for (i = 0; i < 100; i++) {
+        JC_CHECK(jc_sb_reserve_within(&b, 10, 1001) == JC_OK);
+        JC_CHECK(jc_sb_append_n(&b, "0123456789", 10) == JC_OK);
+        if (b.cap > 1001) {
+            over = 1;
+        }
+    }
+    JC_CHECK(over == 0);
+    JC_CHECK(b.len == 1000);
+    JC_CHECK(b.cap == 1001);
+    JC_CHECK(b.data[999] == '9' && b.data[1000] == '\0');
+
+    /* 2. A need past the ceiling is refused and leaves the builder as it was. */
+    JC_CHECK(jc_sb_reserve_within(&b, 1, 1001) == JC_ERR_TOOBIG);
+    JC_CHECK(b.len == 1000 && b.cap == 1001 && b.data[1000] == '\0');
+    jc_sb_free(&b);
+
+    /* 3. Under the ceiling it still doubles: growth stays geometric. */
+    jc_sb_init(&b);
+    JC_CHECK(jc_sb_reserve_within(&b, 100, 100000) == JC_OK);
+    JC_CHECK(b.cap == 128);
+    JC_CHECK(jc_sb_reserve_within(&b, 400, 100000) == JC_OK);
+    JC_CHECK(b.cap == 512); /* doubling; linear +64 steps would give 448 */
+    jc_sb_free(&b);
+
+    /* 4. A ceiling smaller than the first block is honoured too. */
+    jc_sb_init(&b);
+    JC_CHECK(jc_sb_reserve_within(&b, 5, 10) == JC_OK);
+    JC_CHECK(b.cap == 10);
+    jc_sb_free(&b);
+
+    /* 5. limit 0 is no limit -- 0 never means a cap: exactly jc_sb_reserve. */
+    jc_sb_init(&b);
+    JC_CHECK(jc_sb_reserve_within(&b, 1000, 0) == JC_OK);
+    JC_CHECK(b.cap == 1024);
+    jc_sb_free(&b);
+
+    /* 6. The wrap guard: an `extra` that would wrap `need` is refused. */
+    jc_sb_init(&b);
+    JC_CHECK(jc_sb_append(&b, "seed") == JC_OK);
+    JC_CHECK(jc_sb_reserve_within(&b, (jc_size)-1, 100) == JC_ERR_TOOBIG);
+    JC_CHECK_STR(b.data, "seed");
+    jc_sb_free(&b);
+}
+
 /* M534: the one boolean dialect. jichi had FOUR opinions about what "true"
  * spells -- the JSON lenient reader (true/yes/1), three hand-rolled
  * `strcmp(str,"true")` readers in the YAML frontmatter path, and `config set`'s

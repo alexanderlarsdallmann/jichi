@@ -255,6 +255,8 @@ int main(void)
     test_str();
     printf("test_sb_reserve_bounds\n");
     test_sb_reserve_bounds();
+    printf("test_sb_reserve_within\n");
+    test_sb_reserve_within();
     test_suggest();
     printf("test_vec\n");
     test_vec();

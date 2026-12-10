@@ -46,7 +46,8 @@
 #  35  C17d team commits absent prefix: no section when branchPrefix absent (D4)
 #  36  C5   restart-loop present: label is configured restartLoopUnit (teeth)
 #  37  C9   current run no digit: prints `-- run 0000` (teeth)
-#  38  C18  READY in-line: line with text BEFORE 'READY ' (teeth)
+#  38  C18  READY in-line: two in-line arms (BATCH ... READY at and READY at
+#      short-hex) must NOT print (teeth, arm1+arm2)
 #  42  F1a  host present / drive missing -> "supervision log: drive missing"
 #  43  F1b  drive present / host missing -> "supervision log: host missing"
 #  44  F2   follow full output + the two arguments (stream.jsonl, 6)
@@ -73,11 +74,12 @@ t_plan 50
 smoke_home
 export TZ=UTC
 tmp=$(smoke_tmp)
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi-harness -s) >/dev/null 2>&1
 "$BIN" --version > "$tmp/binv" 2>/dev/null
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
+# The driver does not build its subject (smoke_lint check 26, F34): `make smoke`
+# has built it, and a make from here could relink or delete it.
+[ -x "$HBIN" ] || { echo "not ok - the harness binary $HBIN is not built (run make jichi-harness first)" >&2; exit 1; }
 
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
@@ -894,25 +896,27 @@ else
     t_fail "37: C9 expected '-- run 0000' (got: $(head -30 "$tmp/oh"))"
 fi
 
-# --- 38 (C18): the anchored READY arm (teeth) ------------------------------------
+# --- 38 (C18): two in-line READY arms (teeth) ------------------------------------
 # The pattern is the note's union: '^BATCH .* READY at |^READY |READY at [0-9a-f]{7}|
 # WITHDRAWN|superseded, 20'. The gate review named the defect: the first alternative
 # loses its '^' anchor and any in-line 'READY ' (text before it on the same line)
-# becomes a match the reference would not print. This cell is the tooth on that
-# anchor: line 3 of the fixture ('note: READY at 123') has 'READY ' in-line and a
-# hex run too short for the 'READY at [0-9a-f]{7}' arm -- ONLY the unanchored
-# alternative matches it, so it must NOT be printed; line 2 is the drive's
-# structured form and must be printed. Drop the '^' and this cell goes red.
+# becomes a match the reference would not print. Cell 38 has TWO fixture lines to
+# make both arm anchors load-bearing: line 3 ('note: READY at 123') tests arm2's
+# anchor (the [0-9a-f]{7} hex-run requirement); line 4 ('note2: BATCH ... READY at')
+# tests arm1's anchor (the ^ anchor of the BATCH arm). Neither short-hex arm can
+# match line 3 or 4. Dropping arm1's '^' makes line 4 print -> t_fail. Dropping
+# the [0-9a-f]{7} hex-run requirement makes line 3 print -> t_fail.
 cfg_write "jhp-test-loop" "jhp-test-loop-once" "" "" "" "$tmp/fakelog2.md" "jhp-test" "" ""
 printf 'active' > "$tmp/ustate"
  printf 'line 1 of log\n' > "$tmp/fakelog2.md"
  printf 'BATCH H13 READY at deadbeef1\n' >> "$tmp/fakelog2.md"  # structured: must match
- printf 'note: READY at 123\n' >> "$tmp/fakelog2.md"  # in-line READY, short hex: must NOT match
+ printf 'note: READY at 123\n' >> "$tmp/fakelog2.md"  # in-line READY, short hex: must NOT match (arm2)
+ printf 'note2: BATCH H13 READY at 123\n' >> "$tmp/fakelog2.md"  # in-line BATCH ... READY at, short hex: must NOT match (arm1's anchor)
  run_harness_checkin 2>&1
-if grep -qxF -- "2:BATCH H13 READY at deadbeef1" "$tmp/oh" && ! grep -qF -- "note: READY at 123" "$tmp/oh"; then
-    t_ok "38: C18 anchored READY -- the structured line printed, the in-line short-hex line not (teeth, R3 fix)"
+if grep -qxF -- "2:BATCH H13 READY at deadbeef1" "$tmp/oh" && ! grep -qF -- "note: READY at 123" "$tmp/oh" && ! grep -qF -- "note2: BATCH H13 READY at 123" "$tmp/oh"; then
+    t_ok "38: C18 anchored READY -- the structured line printed, the in-line short-hex and the in-line BATCH ... READY at lines not (teeth, arm1+arm2, M1225-c)"
 else
-    t_fail "38: C18 expected '2:BATCH H13 READY at deadbeef1' present and 'note: READY at 123' absent (got: $(head -30 "$tmp/oh"))"
+    t_fail "38: C18 expected '2:BATCH H13 READY at deadbeef1' present and 'note: READY at 123' and 'note2: BATCH H13 READY at 123' absent (got: $(head -30 "$tmp/oh"))"
 fi
 
 # --- 42 (F1a): host present, drive ABSENT -> "supervision log: drive missing" ---

@@ -1,0 +1,17 @@
+# words of the format the rss target parses, one per line
+<rss>
+<channel>
+<item>
+</item>
+<title>
+</title>
+<link>
+<description>
+<![CDATA[
+]]>
+<feed
+<entry>
+</entry>
+<pubDate>
+&amp;
+&#

@@ -42,6 +42,41 @@ struct jc_sb; /* jc_str.h: the growable string builder jc_hp_blob_read fills */
  * --config path). `mirror_dir` is the bare mirror. `a` owns every string the
  * command reads; the caller frees it. Returns the process exit code (0 / 1 /
  * 2 as above). */
+/* What the identity check of the LAST mirror push in this process found
+ * (P88). The push tick asks for it after the call: a commit that was named
+ * must reach the lead once, and the page must say what happened. Zeroed at
+ * the start of every identity check. */
+#define JC_HP_ID_LINES 6000
+#define JC_HP_ID_SET 2048
+struct jc_hp_identity_report {
+    int main_bad;          /* commits of main that are bad                  */
+    int main_refused;      /* 1: main was held back for them (dial refuse)  */
+    int work_bad;          /* commits of the work refset that are bad       */
+    int work_refused;      /* 1: the work refset was held back              */
+    int cut;               /* 1: `lines` or `set` did not hold everything   */
+    char first_sha8[9];    /* the first bad commit                          */
+    char first_line[400];  /* its line, "<sha8> <reasons>"                  */
+    char lines[JC_HP_ID_LINES]; /* "main: <line>\n" / "work: <line>\n"      */
+    char set[JC_HP_ID_SET];     /* "main:<sha8> work:<sha8> ...": which
+                                 * commits, for "is this set new?"          */
+};
+const struct jc_hp_identity_report *jc_harness_push_identity_last(void);
+
+/* The identity check for one tip another path than `mirror push` is about to
+ * push to <prefix>/main (F54: `push backlog` moved that ref unjudged). Judges
+ * the commits reachable from `tip` and not from `base` (NULL: the remote has
+ * no main) in `repo` with host.pushIdentity's dial, the ledger's rule and the
+ * accept list, and names the bad ones on stderr as `mirror push` does.
+ * 0: the step may be pushed; 1: it must not (refuse and a bad commit, or a
+ * failed read: fail closed); 2: the config turns the check on without an
+ * address or a model list, or the dial is not a known word. */
+struct jc_harness_config;
+int jc_hp_identity_judge_tip(const char *repo, const char *tip,
+                             const char *base, const char *br,
+                             const struct jc_harness_config *cfg,
+                             const char *e_global, const char *e_system,
+                             struct jc_arena *a, int *n_bad);
+
 int jc_harness_mirror_push_run(const char *config_path,
                                const char *mirror_dir,
                                struct jc_arena *a);
@@ -234,11 +269,21 @@ int jc_hp_bytes_contains(const char *hay, int hay_len, const char *needle,
  *   1 = a genuine read failure (cat-file rc != 0, a spawn failure, or a
  *       timeout): the caller's existing fail-closed refusal, its message
  *       unchanged, prints the path and the child's output, never a secret.
- * On a refusal `*out` holds the child's stderr for the caller's `cut_copy`
- * detail. The cap is PUSH_BLOB_CAP (64 MiB). */
+ *   2 = the file version is larger than the read (the cap, PUSH_BLOB_CAP,
+ *       64 MiB): the capture was cut. `*out` is EMPTY then; the part that
+ *       was read is neither searched nor printed. A caller that only asks
+ *       `!= 0` refuses.
+ * On refusal 1 `*out` holds the child's stderr for the caller's `cut_copy`
+ * detail. */
 int jc_hp_blob_read(struct jc_sb *out, const char *mirror,
                     const char *e_global, const char *e_system,
                     const char *sha, int *raw_rc);
+
+/* Did this capture reach its cap? 1 when `sb` holds `cap` bytes or more,
+ * which is exactly when jc_proc_capture cut it (the reasoning and the
+ * defect are at the definition). The key scans ask it of every read of one
+ * object; a cut read refuses the push. */
+int jc_hp_capture_cut(const struct jc_sb *sb, jc_size cap);
 
 /* (a) The records range rule, exported (B1, notes/M1147.md): the unique
  * object OIDs reachable from the explicit tip ref `refs/heads/<prefix>

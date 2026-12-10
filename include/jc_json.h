@@ -29,9 +29,14 @@ int         jc_json_get_bool(const cJSON *o, const char *key, int dflt);
 
 /* Like jc_json_get_bool but also accepts the unambiguous NON-BOOL encodings of
  * a boolean: a JSON number (nonzero = true) and the strings "true"/"false",
- * "yes"/"no", "1"/"0" (case-insensitive). Anything else -- prose, an object, an
- * array -- falls through to `dflt`: the same boundary jc_json_get_num_lenient
- * draws (M168), and for the same reason.
+ * "yes"/"no", "on"/"off", "1"/"0" (case-insensitive; the words are
+ * jc_bool_from_word's, jc_str.h, so `config set` writes none this cannot
+ * read). Anything else -- prose, null, an object, an array -- falls through to
+ * `dflt`: the same boundary jc_json_get_num_lenient draws (M168), and for the
+ * same reason. On a key that guards something, the caller must make that
+ * fallback the guarded side: cfg_read_fence_key and cfg_read_guard_key in
+ * jc_config.c and tu_arg_fence in tool_util.c do, by passing a `dflt` no
+ * boolean has and treating it as "unreadable" (def-415).
  *
  * WHY (M519, measured): humans write `1` for true in a config file, and the
  * strict accessor read that as "wrong type" and returned `dflt`. Two silent
@@ -44,9 +49,10 @@ int         jc_json_get_bool(const cJSON *o, const char *key, int dflt);
  *   2. The seven config keys whose default is 1 (wisdom, fuzzyEdit, ...): a
  *      written `0` fell back to 1, so the feature could not be switched off.
  *
- * Use this for values a HUMAN or a FOREIGN PROGRAM writes -- config files,
- * another agent's config being converted, an MCP server's `isError` (where a
- * numeric 1 otherwise reports a failed tool call as a success). Wire data from
+ * Use this for values a HUMAN, a FOREIGN PROGRAM or a MODEL writes --
+ * config files, another agent's config being converted, a model's tool
+ * arguments (M530), an MCP server's `isError` (where a numeric 1 otherwise
+ * reports a failed tool call as a success). Wire data from
  * our own providers stays on the strict accessor: there, a non-bool is a bug to
  * see, not a dialect to forgive. */
 int         jc_json_get_bool_lenient(const cJSON *o, const char *key, int dflt);
@@ -78,7 +84,7 @@ double      jc_json_get_num_lenient(const cJSON *o, const char *key,
  *   in-range       -> passed EXACTLY (integral doubles at 2^53 and below are
  *                     exact, so a number the sender could write is undistorted)
  *
- * The shape is cJSON's number_to_int (src/json/cJSON.c:282), extended to the
+ * The shape is cJSON's number_to_int (src/json/cJSON.c:383), extended to the
  * other widths. There is deliberately NO node-taking key variant: a caller that
  * has the key does jc_json_get_num(o, key, dflt) and clamps the double it gets
  * back -- the sweep (M1077, part 2) does exactly that at every site.

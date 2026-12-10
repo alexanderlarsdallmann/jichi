@@ -180,7 +180,7 @@ static void render_ts(double ts, char *buf, jc_size cap)
         return;
     }
     /* M839: UTC where the local zone is unusable (jc_platform.h). */
-    if (jc_localtime_checked((long)ts, &tm) < 0 ||
+    if (jc_localtime_checked(jc_json_clamp_long(ts), &tm) < 0 ||
         strftime(buf, cap, "%Y-%m-%d %H:%M", &tm) == 0) {
         jc_snprintf(buf, cap, "%.0f", ts);
     }

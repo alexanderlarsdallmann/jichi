@@ -9,6 +9,7 @@
  * leaves the agent loop unchanged. */
 
 #include "jc_envelope.h"
+#include "jc_json.h"       /* jc_json_clamp_int: a percentage from a server's numbers (F28) */
 #include "jc_platform.h"
 #include "jc_log.h"
 #include "jc_proc.h"
@@ -376,8 +377,8 @@ int jc_env_panel_due(const struct jc_envelope *e, int every)
     }
     /* A quintile crossing of the token budget, when one is armed. */
     if (e->budget_tokens > 0.0) {
-        q_now = (int)(e->tokens_used * 5.0 / e->budget_tokens);
-        q_then = (int)(e->panel_tokens * 5.0 / e->budget_tokens);
+        q_now = jc_json_clamp_int(e->tokens_used * 5.0 / e->budget_tokens);
+        q_then = jc_json_clamp_int(e->panel_tokens * 5.0 / e->budget_tokens);
         if (q_now > q_then) {
             return 1;
         }
@@ -405,7 +406,7 @@ void jc_env_panel_render(const struct jc_envelope *e, long now, struct jc_sb *sb
     if (e->budget_tokens > 0.0) {
         jc_snprintf(part, sizeof part, "%.0f/%.0f tokens (%d%%)",
                     e->tokens_used, e->budget_tokens,
-                    (int)(e->tokens_used * 100.0 / e->budget_tokens));
+                    jc_json_clamp_int(e->tokens_used * 100.0 / e->budget_tokens));
         jc_sb_append(sb, part);
         first = 0;
     }
@@ -444,7 +445,7 @@ void jc_env_panel_render(const struct jc_envelope *e, long now, struct jc_sb *sb
         if (e->budget_tokens > 0.0 && e->tokens_used < e->budget_tokens) {
             double left = (e->budget_tokens - e->tokens_used) / rate;
             jc_snprintf(part, sizeof part, " . ~%d calls left at this rate",
-                        (int)left);
+                        jc_json_clamp_int(left));
             jc_sb_append(sb, part);
         }
     }
@@ -468,7 +469,7 @@ void jc_env_budget_notice_render(const struct jc_envelope *e, long now,
         jc_snprintf(part, sizeof part,
                     "%.0f of %.0f budget tokens used (%d%%)",
                     e->tokens_used, e->budget_tokens,
-                    (int)(e->tokens_used * 100.0 / e->budget_tokens));
+                    jc_json_clamp_int(e->tokens_used * 100.0 / e->budget_tokens));
         jc_sb_append(sb, part);
         first = 0;
     }
@@ -617,6 +618,16 @@ const char *jc_env_outcome_name(enum jc_env_outcome o)
     case JC_ENV_SCOPE_TAINTED:    return "scope_tainted";
     default:                      return "running";
     }
+}
+
+const char *jc_env_end_outcome_name(enum jc_env_outcome o, const char *stop)
+{
+    if (o == JC_ENV_RUNNING && stop != NULL &&
+        (strcmp(stop, "interrupted") == 0 || strcmp(stop, "error") == 0 ||
+         strcmp(stop, "timeout") == 0)) {
+        return stop;
+    }
+    return jc_env_outcome_name(o);
 }
 
 const char *jc_env_disposition_name(enum jc_env_outcome o, int rolled_back)

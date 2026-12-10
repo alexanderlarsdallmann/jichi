@@ -62,7 +62,7 @@ struct prov_state {
     double           usage_out;    /* output tokens for this stream */
     double           cache_read_in;  /* input tokens served from cache (M31a) */
     double           cache_write_in; /* input tokens written to cache (Anthropic) */
-    char             stream_err[512]; /* M909: the server's in-stream error, or "" */
+    char             stream_err[512]; /* M914: the server's in-stream error, or "" */
 };
 
 void jc_prov_state_init(struct prov_state *s);
@@ -106,7 +106,7 @@ void jc_prov_get_usage(struct jc_provider *self, double *in_tok,
  * tool call seen in the current stream. */
 int jc_prov_stream_started(struct jc_provider *self);
 
-/* M909: the shared stream_error vtable implementation, and the setter both
+/* M914: the shared stream_error vtable implementation, and the setter both
  * dialects' error branches call: it keeps the server's message (cut to fit,
  * on a UTF-8 boundary) and emits nothing as answer text. */
 const char *jc_prov_stream_error(struct jc_provider *self);

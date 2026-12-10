@@ -25,6 +25,14 @@
 # mirrors the note's table (the lint's expected universe); `limits` is the
 # authored NEW section in AGENTS_GUIDE.md.
 
+# The output must not depend on who runs this. awk counts CHARACTERS in a UTF-8
+# locale and BYTES in the C locale, so the 400-column split of a long line that
+# holds a dash or an arrow fell in a different place: a file regenerated in a
+# UTF-8 shell, exactly as the usage line above says, was rejected by
+# guide_lint, which runs under LC_ALL=C (found on 2026-11-28). Bytes, always.
+LC_ALL=C
+export LC_ALL
+
 ROOT="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
 
 SECFILE=$(mktemp "${TMPDIR:-/tmp}/guide_sec.XXXXXX")
@@ -247,6 +255,8 @@ printf 'void jc_guide_skill_body(struct jc_sb *out)\n'
 printf '{\n'
 printf '    jc_sb_append(out, "# jichi guide\\n");\n'
 printf '    jc_sb_append(out, "\\n");\n'
+printf '    jc_sb_append(out, "## limits\\n");\n'
+printf '    jc_guide_append_topic(out, "limits");\n'
 printf '    jc_sb_append(out, "## setup\\n");\n'
 printf '    jc_guide_append_topic(out, "setup");\n'
 printf '    jc_sb_append(out, "## model\\n");\n'
@@ -255,8 +265,6 @@ printf '    jc_sb_append(out, "## learner\\n");\n'
 printf '    jc_guide_append_topic(out, "learner");\n'
 printf '    jc_sb_append(out, "## agents\\n");\n'
 printf '    jc_guide_append_topic(out, "agents");\n'
-printf '    jc_sb_append(out, "## limits\\n");\n'
-printf '    jc_guide_append_topic(out, "limits");\n'
 printf '    jc_sb_append(out, "## commands\\n");\n'
 printf '    jc_guide_append_topic(out, "commands");\n'
 printf '    jc_sb_append(out, "Project-specific skills live in .jichi/skills/ and "\n'
@@ -281,8 +289,9 @@ printf '    memset(&sk, 0, sizeof(sk));\n'
 printf '    jc_vec_init(&sk.tools, sizeof(char *));\n'
 printf '    sk.name = jc_arena_strdup(a, "jichi-guide");\n'
 printf '    sk.description = jc_arena_strdup(a,\n'
-printf '        "Set up or explain jichi. Load before configuring jichi, or "\n'
-printf '        "before telling anyone how to use it.");\n'
+printf '        "Set up or explain jichi. Load before configuring jichi, "\n'
+printf '        "or before telling anyone how to use it. Before claiming "\n'
+printf '        "a setup works, call check_model.");\n'
 printf '    sk.body = jc_arena_strdup(a, b != NULL ? b : "");\n'
 printf '    free(b);\n'
 printf '    sk.dir = jc_arena_strdup(a, "");\n'

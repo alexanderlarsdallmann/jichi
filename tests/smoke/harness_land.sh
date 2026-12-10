@@ -13,7 +13,9 @@
 # Ported reference (read line by line; every refusal is kept BYTE-FOR-BYTE):
 #   docs/internal/drive/2026-10-27-hardening-host/land.sh
 #
-# WHAT IS CHECKED -- 18 cells, one t_ok/t_fail each. Wave 1 held cells 1-12
+# WHAT IS CHECKED -- 20 cells, one t_ok/t_fail each (cell 19 is the usage refusal of a
+# name in place of the commit id; cell 20, at the end of this file, runs the driver once
+# more under a temp root the redactor rewrites). Wave 1 held cells 1-12
 # (cells 1-11 and 13 of the note; cell 12 -- the D1/D3 policy/orchestrator
 # half -- is wave 2b's). Wave 2a adds the six byte-fidelity teeth cells
 # 13-18 (the H10 wave-1 review's F1/F2/F3 red-first arms + the F10 b15 and
@@ -111,16 +113,11 @@
 
 command -v git >/dev/null 2>&1 || t_skip "git not available"
 
-t_plan 19
+t_plan 20
 smoke_home
 tmp=$(smoke_tmp)
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
-
-# Build the harness binary once, like the sweep's neighbours (a hollow
-# binary makes every cell not ok, per the sweep's hollowing rule).
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi-harness -s) >/dev/null 2>&1
 
 # smoke_lint check 5: the fixture git children are neutralised, but $BIN must
 # be exercised so the lint sees the driver validate the just-built tree.
@@ -128,6 +125,9 @@ _mk=$(smoke_make)
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
+# The driver does not build its subject (smoke_lint check 26, F34): `make smoke`
+# has built it, and a make from here could relink or delete it.
+[ -x "$HBIN" ] || { echo "not ok - the harness binary $HBIN is not built (run make jichi-harness first)" >&2; exit 1; }
 
 # Neutralise ambient harness loader settings (env wins over the config) and
 # the operator's ambient git config for the fixture repos.
@@ -147,7 +147,7 @@ LP_CANARY="canarygittoken0123456789abcdefghij00000000000000"
 # A fixture failure emits one t_fail per cell so the plan stays honest.
 fixture_fail() {
     _ff_n=0
-    while [ "$_ff_n" -lt 18 ]; do
+    while [ "$_ff_n" -lt 20 ]; do
         _ff_n=$((_ff_n + 1))
         t_fail "$_ff_n: fixture failed: $1"
     done
@@ -334,7 +334,15 @@ lp_grep() { "$G" -qF -- "$1" "$2" 2>/dev/null; }
 # line; $tmp is fixed for the driver's run, so the bytes are known).
 LP_CANARY_LINE="remote: pre-receive: refusing master push <r> (token=<r> remote=http://<r>@remote.example/repo.git)"
 LP_CLEAN_LINE="remote: hook: pre-receive (checking)"
-LP_PUSH_ERR_LINE="error: failed to push some refs to 'file://$tmp/remote.git'"
+# The expected error line is passed through the redactor's two rules (land.sh:18,
+# jc_harness_land_redact), because run.log holds the push's output AFTER them:
+# a $tmp with a component of 40 or more [A-Za-z0-9_-] characters stands there as
+# <r>. Built from the raw $tmp, this line failed cell 9 under such a temp root
+# with nothing wrong (the review of 2026-11-24, P75; cell 20 holds it).
+lp_redacted() {
+    printf '%s\n' "$1" | sed -e 's#://[^@/ ]*@#://<r>@#g' -e 's/[A-Za-z0-9_-]\{40,\}/<r>/g'
+}
+LP_PUSH_ERR_LINE=$(lp_redacted "error: failed to push some refs to 'file://$tmp/remote.git'")
 
 if ! lp_base; then
     fixture_fail "the base git fixture could not be built"
@@ -635,6 +643,31 @@ if [ "$rc19" -eq 2 ] && lp_grep "the <SHA8> must be 7-40 lowercase hex (got 'HEA
     t_ok "19: a name in place of the <SHA8> (HEAD) is a usage refusal: rc 2, the hex rule named, no land log written"
 else
     t_fail "19: \`land HEAD\` must be refused as usage (rc 2, 'the <SHA8> must be 7-40 lowercase hex (got 'HEAD')', an empty land log); got rc=$rc19, log bytes $(wc -c < "$tmp/ll19" 2>/dev/null | tr -d ' '), stderr: $(tr '\n' '|' < "$tmp/e19" | head_bytes 200)"
+fi
+
+# --- 20 (the review of 2026-11-24, P75; supervisor/0057): the driver holds
+#     under a temp root that the redactor rewrites.
+#     run.log and the land's stdout carry git's output AFTER the b13 redactor,
+#     which turns any run of 40 or more [A-Za-z0-9_-] characters into <r>. A
+#     temp root with such a component (a gate that names its TMPDIR after a
+#     full commit id did exactly that) is rewritten inside every captured
+#     path, so an expected line built from the raw \$tmp no longer matches.
+#     This cell runs the whole driver once more under such a root and wants
+#     it green. The nested run does not nest again.
+if [ -n "${JC_HARNESS_LAND_NESTED:-}" ]; then
+    t_ok "20: (the nested run under a 40-character temp root: this cell is not repeated inside it)"
+else
+    n20="$tmp/n-0123456789abcdef0123456789abcdef01234567"
+    mkdir -p "$n20"
+    JC_HARNESS_LAND_NESTED=1 TMPDIR="$n20" sh "$0" > "$tmp/o20" 2>&1 < /dev/null
+    rc20=$?
+    ok20=$("$G" -c '^ok ' "$tmp/o20")
+    bad20=$("$G" -c '^not ok ' "$tmp/o20")
+    if [ "$rc20" -eq 0 ] && [ "$bad20" -eq 0 ] && [ "$ok20" -eq 20 ]; then
+        t_ok "20: the driver is green under a temp root with a 40-character component ($ok20 cells in the nested run, rc 0): no expected line is built from a path the redactor rewrites"
+    else
+        t_fail "20: under a temp root with a 40-character component the nested run gave rc=$rc20, $ok20 ok, $bad20 not ok: $("$G" '^not ok ' "$tmp/o20" | tr '\n' '|' | head_bytes 260)"
+    fi
 fi
 
 t_done

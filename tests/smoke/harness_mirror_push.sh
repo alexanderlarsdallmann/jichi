@@ -279,7 +279,7 @@
 
 command -v git >/dev/null 2>&1 || t_skip "git not available"
 
-t_plan 35
+t_plan 42
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -1126,7 +1126,7 @@ rc16e=$?
 if [ "$rc16s" -ne 0 ] || [ "$rc16e" -ne 0 ]; then
     t_fail "20: P11b \`credential-helper store\` exit $rc16s / \`erase\` exit $rc16e (both want 0) -- on the unfixed tree they are an unknown command"
 elif [ -s "$tmp/p16s" ] || [ -s "$tmp/p16e" ]; then
-    t_fail "20: P11b \`credential-helper store\`/`erase` printed output (git must never be able to persist the token) -- store: $(tr '\n' ' ' < "$tmp/p16s" | head_bytes 80)"
+    t_fail "20: P11b \`credential-helper store\`/\`erase\` printed output (git must never be able to persist the token) -- store: $(tr '\n' ' ' < "$tmp/p16s" | head_bytes 80)"
 else
     t_ok "20: P11b \`credential-helper store\` and \`erase\` print NOTHING and exit 0 (git can never persist the token)"
 fi
@@ -1336,7 +1336,7 @@ _ls26=$(lsargv "$_d26")
 if [ "$rc26" -ne 0 ]; then
     t_fail "27: P1ls the clean push under the wrapper did not exit 0 (rc=$rc26) -- the ls-remote child only runs when the key scan passes: $(tr '\n' ' ' < "$tmp/p26.err" | head_bytes 200)"
 elif [ -z "$_ls26" ]; then
-    t_fail "27: P1ls no `ls-remote` child in the wrapper's argv dump -- the key scan's exclusion did not run: $(tr '\n' ' ' < "$tmp/d26/dump" | head_bytes 200)"
+    t_fail "27: P1ls no \`ls-remote\` child in the wrapper's argv dump -- the key scan's exclusion did not run: $(tr '\n' ' ' < "$tmp/d26/dump" | head_bytes 200)"
 else
     # The -c flags, in ORDER: the RESET, the SET (the two-word helper spec),
     # useHttpPath. The joined argv carries them as `-c credential.helper=`,
@@ -1672,6 +1672,188 @@ elif ! grep -qF "more than 24 tips" "$tmp/p35.err"; then
     t_fail "35: the refusal does not name the tip limit: $(tr '\n' ' ' < "$tmp/p35.err" | head_bytes 200)"
 else
     t_ok "35: more pushed tips than the key scan carries (25 kept refs + main, limit 24) is a refusal naming the limit, exit 1 -- never a silent drop (M1179)"
+fi
+
+# --- 36-42 (P88): the identity check, the third gate ---------------------------
+# THE DEFECT (the threadwork review, 2026-11-28). A commit of the drive needs
+# the operator's identity and three trailers, and the first check of that was
+# the gate's ledger, hours after the push, when the commit can no longer be
+# changed. The push now applies the ledger's own rule to the commits it adds:
+# host.pushIdentity for <prefix>/main, host.pushIdentityWork for the work
+# refset, each off (absent), warn or refuse; the address is host.ledgerAddress.
+# The cells are by effect: what the stand-in remote holds after the push.
+IDADDR="ops@example.com"
+# idcfg N TAG MAIN WORK [ADDR] [nomodels] -- dir<N>'s config with the two dials.
+idcfg() {
+    _ic_a="${5-$IDADDR}"
+    _ic_f=""
+    [ -n "$_ic_a" ] && _ic_f="\"ledgerAddress\":\"$_ic_a\","
+    # P90: the allowed models, unless the sixth argument is "nomodels".
+    _ic_m="\"ledgerModels\":[\"jlu/\"],"
+    [ "${6-}" = "nomodels" ] && _ic_m=""
+    cat > "$tmp/cfg$1$2.json" <<EOF
+{"dir":"$tmp/dir$1",
+"drive":{"branchPrefix":"$BR","gitName":"Harness Test","gitEmail":"harness-test@example.com"},
+"modelKeyFile":"$tmp/kreal","gitTokenFile":"$tmp/tokfile",
+"host":{$_ic_f$_ic_m"pushIdentity":"$3","pushIdentityWork":"$4"}}
+EOF
+}
+# idpush N CFGTAG OUT -- the push of dir<N> with that config; rc in _idrc.
+idpush() {
+    "$HBIN" mirror push --config "$tmp/cfg$1$2.json" "$tmp/dir$1/mirror.git" \
+        < /dev/null > "$tmp/$3" 2> "$tmp/$3.err"
+    _idrc=$?
+}
+# tgood N SUBJECT / tbad N SUBJECT -- one commit on dir<N>/team's current branch.
+tgood() {
+    GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL="$IDADDR" GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL="$IDADDR" \
+        git -C "$tmp/dir$1/team" commit -q --allow-empty -m "$2
+
+Co-Authored-By: jichi 0.15.1 <$IDADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b"
+}
+tbad() {
+    git -C "$tmp/dir$1/team" -c user.name="Harness Smoke" -c user.email="harness-smoke@example.com" \
+        commit -q --allow-empty -m "$2"
+}
+sref() { git -C "$tmp/dir$1/standin.git" rev-parse -q --verify "refs/heads/$BR/$2" 2>/dev/null; }
+mref() { git -C "$tmp/dir$1/mirror.git" rev-parse -q --verify "refs/heads/$BR/$2" 2>/dev/null; }
+
+# --- 36: a first push, main refuse, work warn: main stays, the work refs go ----
+# dir20's main carries two commits made without the identity and without
+# trailers; work/a and work/b point into main's own history, so they add
+# nothing of their own. The remote has no main yet.
+if mkrehearsal "20" && hfetch "20"; then
+    idcfg 20 id refuse warn
+    _c2=$(mref 20 main); _c2_8=$(printf '%.8s' "$_c2")
+    _wb=$(mref 20 work/b); _wb_8=$(printf '%.8s' "$_wb")
+    idpush 20 id p36
+    if [ "$_idrc" -ne 1 ]; then
+        t_fail "36: the push with a main commit without identity and trailers exited $_idrc (want 1: main is held back): $(tr '\n' ' ' < "$tmp/p36.err" | head_bytes 300)"
+    elif [ -n "$(sref 20 main)" ]; then
+        t_fail "36: the remote HAS $BR/main ($(sref 20 main)) after a refusal of main -- the commit went out"
+    elif [ -z "$_wb" ] || [ "$(sref 20 work/b)" != "$_wb" ]; then
+        t_fail "36: the work refset did not land (remote work/b '$(sref 20 work/b)', mirror '$_wb'): a refusal of main must not stop the rest"
+    elif ! grep -qF "identity (main): $_c2_8" "$tmp/p36.err" || ! grep -F "identity (main): $_c2_8" "$tmp/p36.err" | grep -qF "no-Co-Authored-By"; then
+        t_fail "36: the refusal does not name main's commit $_c2_8 with the ledger's reasons: $(tr '\n' '|' < "$tmp/p36.err" | head_bytes 400)"
+    elif ! grep -qF "$BR/main is NOT pushed" "$tmp/p36.err" || ! grep -qF -- "--amend --trailer" "$tmp/p36.err"; then
+        t_fail "36: the refusal does not say that main is not pushed and how a commit that is not pushed is repaired: $(tr '\n' '|' < "$tmp/p36.err" | head_bytes 400)"
+    elif grep -qF "identity (work):" "$tmp/p36.err"; then
+        t_fail "36: a commit is named for the work refset although the work refs hold nothing that main does not: main's commits are named once, under main ($_wb_8 is main's tip): $(tr '\n' '|' < "$tmp/p36.err" | head_bytes 400)"
+    else
+        t_ok "36: a first push with host.pushIdentity=refuse and pushIdentityWork=warn: exit 1, the remote has no $BR/main, the work refset landed, the refusal names main's commit with the ledger's reasons and the amend command, and main's commits are not named a second time under the work refset"
+    fi
+    # --- 37: the same push again: the commit now sits on the remote under a work ref
+    # work/a is main's own tip, so after cell 36 the bad commit IS on the remote.
+    # A check that judged "what is new on the remote" would find nothing and let
+    # main go. It judges what MAIN would add.
+    idpush 20 id p37
+    if [ "$_idrc" -ne 1 ] || [ -n "$(sref 20 main)" ]; then
+        t_fail "37: with main's bad commit already on the remote under $BR/work/a, the second push exited $_idrc and the remote's main is '$(sref 20 main)' (want 1 and none): a commit reached main because it was already on the remote under another ref"
+    elif ! grep -qF "identity (main): $_c2_8" "$tmp/p37.err"; then
+        t_fail "37: the second refusal does not name $_c2_8: $(tr '\n' '|' < "$tmp/p37.err" | head_bytes 300)"
+    else
+        t_ok "37: a bad commit that is already on the remote under a work ref is still judged for main: the second push is refused again and names it"
+    fi
+else
+    t_fail "36: fixture failed (dir20)"; t_fail "37: fixture failed (dir20)"
+fi
+
+# --- 38-41: a remote that has main ----------------------------------------------
+if mkrehearsal "21" && hfetch "21"; then
+    # --- 38: the dials absent is today's push; then a good commit passes ---------
+    idpush 21 "" p38a
+    _old=$(sref 21 main)
+    idcfg 21 id refuse warn
+    tgood 21 "team21: a good commit" && hfetch "21"
+    _g=$(mref 21 main)
+    idpush 21 id p38b
+    if [ -z "$_old" ]; then
+        t_fail "38: with no dial in the config the push did not land main (rc of that push in $tmp/p38a.err: $(tr '\n' ' ' < "$tmp/p38a.err" | head_bytes 200)) -- off must be the push as it was"
+    elif [ "$_idrc" -ne 0 ] || [ "$(sref 21 main)" != "$_g" ] || [ "$_g" = "$_old" ]; then
+        t_fail "38: a commit with the identity and the three trailers on top of the remote's main: exit $_idrc, remote main '$(sref 21 main)', mirror '$_g' (want 0 and equal): $(tr '\n' '|' < "$tmp/p38b.err" | head_bytes 300)"
+    elif grep -qF "identity (main):" "$tmp/p38b.err"; then
+        t_fail "38: the good push names a commit of main; the commits below the remote's main are not this push's business: $(tr '\n' '|' < "$tmp/p38b.err" | head_bytes 300)"
+    else
+        t_ok "38: no dial is the push as it was (main landed with its old commit); with refuse, a commit that carries the identity and the trailers lands, and what is below the remote's main is not judged again"
+    fi
+    # --- 39: a bad commit on a work ref: pushed, and named in a warning ---------
+    git -C "$tmp/dir21/team" checkout -q -b "$BR/work/x"
+    tbad 21 "team21: work/x without trailers"
+    git -C "$tmp/dir21/team" checkout -q "$BR/main"
+    hfetch "21"
+    _w=$(mref 21 work/x); _w_8=$(printf '%.8s' "$_w")
+    idpush 21 id p39
+    if [ "$_idrc" -ne 0 ] || [ -z "$_w" ] || [ "$(sref 21 work/x)" != "$_w" ]; then
+        t_fail "39: a bad commit on a work ref with pushIdentityWork=warn: exit $_idrc, remote work/x '$(sref 21 work/x)', mirror '$_w' (want 0 and equal: work in progress leaves the host)"
+    elif ! grep -qF "identity (work): $_w_8" "$tmp/p39.err" || ! grep -qF "(warn)" "$tmp/p39.err"; then
+        t_fail "39: the warning does not name the work commit $_w_8: $(tr '\n' '|' < "$tmp/p39.err" | head_bytes 300)"
+    else
+        t_ok "39: a commit without trailers on a work ref is pushed (exit 0) and named in a warning"
+    fi
+    # --- 40: that commit, merged into main by a GOOD merge commit ----------------
+    # The merge commit carries everything; the commit it brings in does not, and
+    # it is already on the remote. Judged against the remote's MAIN it is new.
+    GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL="$IDADDR" GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL="$IDADDR" \
+        git -C "$tmp/dir21/team" merge -q --no-ff "$BR/work/x" -m "team21: merge work/x
+
+Co-Authored-By: jichi 0.15.1 <$IDADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b"
+    hfetch "21"
+    _m=$(mref 21 main); _m_8=$(printf '%.8s' "$_m")
+    idpush 21 id p40
+    if [ "$_m" = "$_g" ] || [ -z "$_m" ]; then
+        t_fail "40: fixture: the merge did not move main in the mirror ('$_m')"
+    elif [ "$_idrc" -ne 1 ] || [ "$(sref 21 main)" != "$_g" ]; then
+        t_fail "40: a merge that brings a bad commit into main: exit $_idrc, remote main '$(sref 21 main)' (want 1 and still '$_g'): the commit reached main through a merge because it was already on the remote under a work ref"
+    elif ! grep -qF "identity (main): $_w_8" "$tmp/p40.err"; then
+        t_fail "40: the refusal does not name the merged-in commit $_w_8: $(tr '\n' '|' < "$tmp/p40.err" | head_bytes 300)"
+    elif grep -qF "identity (main): $_m_8" "$tmp/p40.err"; then
+        t_fail "40: the refusal names the merge commit $_m_8, which carries the identity and the trailers: $(tr '\n' '|' < "$tmp/p40.err" | head_bytes 300)"
+    else
+        t_ok "40: a bad commit that is already on the remote under a work ref and is merged into main by a good merge commit: main is refused and the remote's main does not move; the refusal names the merged-in commit and not the merge"
+    fi
+    # --- 41: a word that is not a dial, and a dial without the address ----------
+    idcfg 21 typo refus warn
+    idpush 21 typo p41a; _rc41a=$_idrc
+    idcfg 21 noaddr refuse warn ""
+    idpush 21 noaddr p41b; _rc41b=$_idrc
+    idcfg 21 nomodels refuse warn "$IDADDR" nomodels
+    idpush 21 nomodels p41c; _rc41c=$_idrc
+    if [ "$_rc41a" -ne 2 ] || ! grep -qF "off, warn or refuse" "$tmp/p41a.err" || ! grep -qF '"refus"' "$tmp/p41a.err"; then
+        t_fail "41: host.pushIdentity=refus (a misspelling) exited $_rc41a (want 2, naming the word and the three it takes): $(tr '\n' '|' < "$tmp/p41a.err" | head_bytes 300) -- a word that is not known must never be read as off"
+    elif [ "$_rc41b" -ne 2 ] || ! grep -qF "host.ledgerAddress" "$tmp/p41b.err"; then
+        t_fail "41: a dial on without host.ledgerAddress exited $_rc41b (want 2, naming the key): $(tr '\n' '|' < "$tmp/p41b.err" | head_bytes 300)"
+    elif [ "$_rc41c" -ne 2 ] || ! grep -qF "host.ledgerModels" "$tmp/p41c.err"; then
+        t_fail "41: a dial on without host.ledgerModels exited $_rc41c (want 2, naming the key): $(tr '\n' '|' < "$tmp/p41c.err" | head_bytes 300)"
+    elif [ "$(sref 21 main)" != "$_g" ]; then
+        t_fail "41: the remote's main moved ('$(sref 21 main)') in a push that was refused for its config"
+    else
+        t_ok "41: a misspelt dial is exit 2 and names the word; a dial without host.ledgerAddress, or without host.ledgerModels, is exit 2 and names the key; none of them pushes"
+    fi
+else
+    t_fail "38: fixture failed (dir21)"; t_fail "39: fixture failed (dir21)"
+    t_fail "40: fixture failed (dir21)"; t_fail "41: fixture failed (dir21)"
+fi
+
+# --- 42: warn on main: named, and pushed ----------------------------------------
+if mkrehearsal "22" && hfetch "22"; then
+    idcfg 22 id warn off
+    _c2=$(mref 22 main); _c2_8=$(printf '%.8s' "$_c2")
+    idpush 22 id p42
+    if [ "$_idrc" -ne 0 ] || [ -z "$_c2" ] || [ "$(sref 22 main)" != "$_c2" ]; then
+        t_fail "42: host.pushIdentity=warn: exit $_idrc, remote main '$(sref 22 main)', mirror '$_c2' (want 0 and equal): $(tr '\n' '|' < "$tmp/p42.err" | head_bytes 300)"
+    elif ! grep -qF "identity (main): $_c2_8" "$tmp/p42.err" || ! grep -qF "(warn)" "$tmp/p42.err"; then
+        t_fail "42: the warning does not name main's commit $_c2_8: $(tr '\n' '|' < "$tmp/p42.err" | head_bytes 300)"
+    elif grep -qF "identity (work):" "$tmp/p42.err"; then
+        t_fail "42: with pushIdentityWork=off a work commit is named: $(tr '\n' '|' < "$tmp/p42.err" | head_bytes 300)"
+    else
+        t_ok "42: with host.pushIdentity=warn a bad commit of main is named and pushed (exit 0), and with pushIdentityWork=off the work refset is not judged"
+    fi
+else
+    t_fail "42: fixture failed (dir22)"
 fi
 
 t_done

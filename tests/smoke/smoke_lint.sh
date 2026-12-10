@@ -49,11 +49,21 @@
 #      longer?) rather than by grepping for the variable, and two-sided:
 #      the same command must die at mult 1 and survive at mult 9, so the
 #      check cannot pass by doing nothing.
+#  27. run.sh's smoke_home isolation block carries the ambient-identity
+#      scrub (card 23, M1237): without it, a fixture commit that forgets
+#      -c user.name/-c user.email passes in-container and fails at the
+#      host gate's smoke ~30 min into make ci.
+#  28. no unescaped backtick inside a double-quoted t_ok/t_fail/t_skip message
+#      (REL-0160d): the shell runs the text as a command while it builds the
+#      message. FreeBSD sh stops the whole driver on `done ...` (harness_repin
+#      aborted at 19 of 23 checks); dash runs it silently and drops the text.
+#  29. the tooth for 28: its rule still catches a real backtick pair and
+#      passes an escaped one.
 #
 # EXEMPT: _smoke.sh (the lib itself), run.sh (the runner), this file.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 25
+t_plan 29
 
 drivers=""
 for f in "$SMOKE_DIR"/*.sh; do
@@ -707,6 +717,114 @@ if grep -q '^[[:space:]]*run|_smoke) *$' "$SMOKE_DIR/run.sh" \
     t_ok "run.sh refuses 'run' and '_smoke' as driver names before it runs anything"
 else
     t_fail "run.sh takes its own name as a driver: \`sh tests/smoke/run.sh run\` runs the whole tier inside itself. Refuse 'run' and '_smoke' in the subset branch's first loop (exit 2, 'is not a driver')."
+fi
+
+# --- 26: no driver builds what it tests ------------------------------------------
+# THE DEFECT (the threadwork review, F34, 2026-11-27). Five harness drivers
+# began with `(cd "$SMOKE_ROOT" && $_mk jichi-harness -s)`, and one with the
+# same for `jichi` and `smoke-tools`. `make smoke` already builds all three
+# before the runner starts, so in the tier the line does nothing -- as long as
+# nothing changed. In the leak stage the binaries are a SANITIZER build, and
+# the driver's make passes no SAN=1: when one untracked file appeared in the
+# tree after that build, the build's revision stamp changed, the plain make
+# relinked sanitizer objects without the sanitizer, the link failed, and the
+# linker removed jichi-harness. The driver then reported "got 127" fifty
+# times and every later driver had no binary. In the ordinary tier the same
+# line relinks with default flags whatever the tier's binary was built with.
+# A test that builds its subject can change its subject. A driver refuses
+# when its binary is missing, and says how to build it.
+# UNIVERSE: tests/smoke/*.sh except this lint; a line counts when, outside a
+# comment, it runs make (`$_mk`, `$(smoke_make)`, `make`, `gmake`) in
+# "$SMOKE_ROOT" for one of the tier's own subjects: jichi, jichi-harness,
+# jichi-convert, run_tests, smoke-tools. A make in a COPY of the tree (a
+# worktree, a temp tree) is a driver building its own subject and is not
+# counted: the pattern asks for "$SMOKE_ROOT".
+_builds=$(grep -nE '^[^#]*cd "\$SMOKE_ROOT" && (\$_mk|\$\(smoke_make\)|g?make) (jichi|jichi-harness|jichi-convert|run_tests|smoke-tools)( |\))' "$SMOKE_DIR"/*.sh 2>/dev/null \
+    | grep -v 'smoke_lint.sh' | cut -d: -f1,2 | sed 's|.*/||' | tr '\n' ' ')
+if [ -z "$_builds" ]; then
+    t_ok "no driver runs make for the tier's own binaries in the tree under test"
+else
+    t_fail "driver(s) that build what they test (file:line): $_builds-- make smoke builds jichi, jichi-harness and the tools before the runner starts; a driver's own make can relink them with other flags, or delete them. Refuse when the binary is missing."
+fi
+
+# --- 27: run.sh's smoke_home isolation carries the ambient-identity scrub -----
+# THE DEFECT (card 23, instance harness_gate_watch :211 at f563e976). This
+# container supplies a git identity in two places -- the harness's
+# GIT_AUTHOR_*/GIT_COMMITTER_* env vars and /etc/gitconfig -- and run.sh's
+# smoke_home isolation sets a fresh HOME but left both, so a smoke fixture
+# that commits without an explicit -c user.name/-c user.email and without a
+# repo-level `git config user.*` passes in-container and fails at the host
+# gate's smoke, ~30 min into make ci, with "Author identity unknown" (rc 128).
+# The host's smoke has neither identity source, so the tier must match it for
+# EVERY driver (the keep-going population, notes/M1237.md: 594 drivers, 0
+# identity reds). A future refactor that trims the scrub lines from run.sh
+# would re-introduce the divergence silently; this presence lint catches it
+# here, not at the next host gate. Presence only -- the t_fail path is the
+# teeth (revert the scrub, go red; restore, green).
+_s27_unset=$(grep -cE '^[^#]*unset GIT_AUTHOR_NAME[[:space:]]+GIT_AUTHOR_EMAIL[[:space:]]+GIT_COMMITTER_NAME[[:space:]]+GIT_COMMITTER_EMAIL[[:space:]]+EMAIL' "$SMOKE_DIR/run.sh")
+_s27_nosystem=$(grep -cE '^[^#]*export[[:space:]]+GIT_CONFIG_NOSYSTEM=1' "$SMOKE_DIR/run.sh")
+if [ "$_s27_unset" -eq 1 ] && [ "$_s27_nosystem" -eq 1 ]; then
+    t_ok "run.sh's smoke_home isolation scrubs the ambient git identity (unset of the five identity vars + GIT_CONFIG_NOSYSTEM=1)"
+else
+    t_fail "run.sh's smoke_home isolation block is missing the ambient-identity scrub: unset of GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL found $_s27_unset time(s), export GIT_CONFIG_NOSYSTEM=1 found $_s27_nosystem time(s) (want 1/1). A fixture that relies on the inherited identity then passes here and fails ~30 min into the host's make ci with Author identity unknown."
+fi
+
+# --- 28: no unescaped backtick in a double-quoted check message ---------------
+# THE DEFECT (REL-0160d, 2026-12-09). harness_repin.sh's cell 20 said, inside
+# a double-quoted t_ok message, "the `done $S8, doctors clean` last line".
+# Inside double quotes a backtick pair is a command substitution: the shell
+# RUNS the text while it builds the message. dash runs `done ...` in a
+# subshell, fails silently and drops the words; FreeBSD's sh stops the whole
+# driver with 'Syntax error: "done" unexpected' -- harness_repin ended at 19 of
+# its 23 checks there, which read as "19 ok, 0 not ok" until the plan was
+# counted. Five more messages ran `exit 3`, `ci: OK`, `cr -ne 0 || -z okl`,
+# `erase`, `ls-remote` and `--` as commands. A message names a command with
+# \` (escaped), never a bare backtick.
+# UNIVERSE: tests/smoke/*.sh except this lint (its tooth below holds the
+# forbidden shape on purpose); a line counts when, outside a comment, it calls
+# t_ok, t_fail, t_skip_one or t_skip with a double-quoted message. $( ... )
+# segments are removed first: a backtick inside one sits in that command's
+# own quoting (tool_loop.sh's grep pattern 'NOTE: `...'). One line at a time:
+# a message continued on the next line is read only on its first line.
+# FLOOR: 9,731 message lines at REL-0160d; the extraction must reach at least
+# that many, or the rule is reading less than it claims.
+_bt_rule='
+/^[ \t]*#/ { next }
+{
+    if (!match($0, /(^|[ \t;&|(])(t_ok|t_fail|t_skip_one|t_skip)[ \t]+"/)) next
+    n++
+    m = substr($0, RSTART)
+    gsub(/\$\([^)]*\)/, "", m)
+    gsub(/\\`/, "", m)
+    if (index(m, "`")) hits = hits " " FILENAME ":" FNR
+}
+END { printf "%d%s\n", n, hits }'
+_bt_out=$(awk "$_bt_rule" $(ls "$SMOKE_DIR"/*.sh | grep -v '/smoke_lint\.sh$') 2>/dev/null)
+_bt_n=${_bt_out%% *}
+case "$_bt_out" in *" "*) _bt_hits=$(printf '%s\n' "${_bt_out#* }" | sed 's|[^ ]*/||g') ;; *) _bt_hits="" ;; esac
+if [ -z "$_bt_n" ] || [ "$_bt_n" -lt 9731 ]; then
+    t_fail "check 28 read ${_bt_n:-no} message lines, under its floor of 9,731 -- the extraction is reading less than it claims, so a green here would mean nothing"
+elif [ -n "$_bt_hits" ]; then
+    t_fail "unescaped backtick(s) in a double-quoted check message (file:line):$_bt_hits -- the shell runs the text as a command while it builds the message (FreeBSD sh aborts the driver on a reserved word). Write \\\` instead."
+else
+    t_ok "no unescaped backtick in $_bt_n double-quoted check messages"
+fi
+
+# --- 29: check 28's rule still catches a real backtick pair -------------------
+# The tooth for check 28, in the shape of check 21: the same rule over five
+# synthetic lines whose verdict is known.
+_bt_probe() { printf '%s\n' "$1" | awk "$_bt_rule" | sed -n 's/^1 .*/HIT/p'; }
+_t29=""
+[ "$(_bt_probe '    t_ok "the `done x` line"')" = HIT ]          || _t29="$_t29 bare-pair-in-t_ok"
+[ "$(_bt_probe '    || t_fail "x `--` y"')" = HIT ]                || _t29="$_t29 bare-pair-after-or"
+[ -z "$(_bt_probe '    t_ok "the \`done x\` line"')" ]            || _t29="$_t29 escaped-pair-FALSE-POSITIVE"
+[ -z "$(_bt_probe '    t_fail "seen: $(grep -o '"'"'N: `x'"'"' f)"')" ] || _t29="$_t29 inside-substitution-FALSE-POSITIVE"
+[ -z "$(_bt_probe '# t_ok "a comment `x`"')" ]                     || _t29="$_t29 comment-FALSE-POSITIVE"
+if [ -z "$_t29" ]; then
+    t_ok "check 28's rule still catches 2 real backtick pairs and passes an escaped pair, a substitution and a comment"
+else
+    t_fail "check 28 has gone hollow -- it no longer decides these correctly:$_t29
+Fix the rule; do not adjust this probe to match it."
 fi
 
 t_done

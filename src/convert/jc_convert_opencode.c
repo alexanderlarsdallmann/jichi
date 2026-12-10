@@ -327,11 +327,39 @@ static void map_permission(struct jc_ir *ir, const cJSON *root)
     }
 }
 
-/* Read-only if the agent's permission or tools map disables editing/shell. */
-static int agent_readonly(const cJSON *agent)
+/* F37: the four members of an agent's `tools` map that decide whether the
+ * converted profile may write or run a shell. */
+static const char *const GUARD_TOOL_KEYS[] = { "*", "edit", "write", "bash" };
+
+/* Read-only if the agent's permission or tools map disables editing/shell.
+ *
+ * F37 (the decision of 2026-11-17, in the converter): a guard member that is
+ * PRESENT with a value that is no boolean at all -- `"edit": "flase"`, a typo
+ * meant as false; null; an object -- converts the agent READ-ONLY, and a
+ * warning names the agent and the member. Until 2026-11-28 it took the lenient
+ * reader's fallback, and outside allow-list mode that fallback is "enabled":
+ * an agent a person had fenced in opencode became a writable jichi profile,
+ * with rc 0 and no word. opencode's own schema refuses such a file; jichi's
+ * converter is the program that made it mean something. */
+static int agent_readonly(struct jc_ir *ir, const char *name,
+                          const cJSON *agent)
 {
     cJSON *perm = cJSON_GetObjectItem(agent, "permission");
     cJSON *tools = cJSON_GetObjectItem(agent, "tools");
+    if (cJSON_IsObject(tools)) {
+        size_t i;
+        for (i = 0; i < sizeof GUARD_TOOL_KEYS / sizeof GUARD_TOOL_KEYS[0]; i++) {
+            const char *k = GUARD_TOOL_KEYS[i];
+            if (cJSON_GetObjectItem(tools, k) != NULL &&
+                jc_json_get_bool_lenient(tools, k, -2) == -2) {
+                jc_ir_warn(ir, "agent '%s': tools \"%s\" has a value that is "
+                           "not true or false; the agent is converted "
+                           "read-only. Write true or false and convert again.",
+                           name != NULL ? name : "?", k);
+                return 1;
+            }
+        }
+    }
     if (cJSON_IsObject(perm)) {
         const char *e = jc_json_get_str(perm, "edit", NULL);
         const char *b = jc_json_get_str(perm, "bash", NULL);
@@ -399,7 +427,7 @@ static void map_agents(struct jc_ir *ir, const cJSON *root, struct jc_arena *a)
         rel = jc_ir_unique_relpath(ir, "agents", slug, "md");
         md = jc_asset_agent_md(a, jc_json_get_str(e, "description", NULL),
                                jc_json_get_str(e, "model", NULL),
-                               agent_readonly(e), tools, nt,
+                               agent_readonly(ir, e->string, e), tools, nt,
                                prompt != NULL ? prompt : "");
         jc_ir_add_asset(ir, rel, md);
     }

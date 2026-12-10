@@ -3415,6 +3415,8 @@ int jc_tui_run(struct jc_app *app)
         const char *cmd_output = NULL;/* a command's `output:`, or NULL */
         const char *cmd_language = NULL; /* a command's `language:` (M597) */
         int cmd_subtask = 0;          /* a command's `subtask:` flag    */
+        const char *cmd_name = NULL;  /* a command's name (M1260)       */
+        int cmd_shell_refused = 0;    /* refused !`lines (M1260)        */
         struct jc_command_agent_save agent_save;
         struct jc_command_model_save model_save;
         const char *mname = jc_agent_mode_name((enum jc_agent_mode)app->mode);
@@ -5283,13 +5285,26 @@ int jc_tui_run(struct jc_app *app)
                 while (*args_raw == ' ') {
                     args_raw++;
                 }
-                jc_command_expand(cmd, args_raw, app->cwd, jc_app_scratch(app),
-                                  project_trusted, wsroot, &expanded);
+                jc_command_expand_count(cmd, args_raw, app->cwd,
+                                        jc_app_scratch(app),
+                                        project_trusted, wsroot, &expanded,
+                                        &cmd_shell_refused);
+                cmd_name = cmd->name;       /* M1260: the learn notice below */
                 cmd_agent = cmd->agent;     /* honor `agent:` below   */
                 cmd_model = cmd->model;     /* honor `model:` below   */
                 cmd_output = cmd->output;   /* honor `output:` below  */
                 cmd_language = cmd->language; /* honor `language:` (M597) */
                 cmd_subtask = cmd->subtask; /* honor `subtask:` below */
+                /* M1260 (b5): the refused `!` lines exist only inside the
+                 * prompt otherwise; the operator is told once, before the
+                 * model runs. The -p path prints the same line to stderr;
+                 * the TUI's pre-model notices ("(running /name)") are
+                 * stdout parentheticals, so this one matches them. */
+                if (cmd_shell_refused > 0) {
+                    printf("(%d shell line(s) not run: this project is not "
+                           "trusted; run `jichi trust` to enable)\n",
+                           cmd_shell_refused);
+                }
                 if (ctx.color) put(C_DIM);
                 printf("(running /%s%s%s)\n", cname,
                        (cmd_agent != NULL && cmd_agent[0] != '\0')
@@ -5392,6 +5407,15 @@ int jc_tui_run(struct jc_app *app)
                 st = jc_agent_run_turn(app, hist, &cb);
             }
             queue_hold_end(&ctx);
+            /* M1260 (b9): the scaffolded learn command's answer is the
+             * AGENT's lesson draft; the generic saved-file line is the
+             * agent's (it does the saving), these two phrases come from the
+             * command path, which knows the name. */
+            if (cmd_subtask && st == JC_OK && cmd_name != NULL &&
+                strcmp(cmd_name, "learn") == 0) {
+                printf("review it, then 'jichi learn apply'; for your own "
+                       "learning: 'jichi guide learner'\n");
+            }
             jc_app_command_model_restore(app, &model_save);
             jc_app_command_agent_restore(app, &agent_save);
             free(line);

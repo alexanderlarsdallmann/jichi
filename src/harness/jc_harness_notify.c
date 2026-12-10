@@ -450,11 +450,23 @@ notify_flatten_cut(const char *data, size_t len, char *out, size_t cap)
  * missing SHA8 or TEXT is a usage refusal (exit 2) that happens before any
  * write, so both are non-NULL and non-empty here. `attach` is NULL when absent
  * (skipped silently, the reference's [ -s ]). */
-int
-jc_harness_notify(const char *config_path, const char *inbox_arg,
-                  const char *sha8, const char *text, const char *attach,
-                  struct jc_arena *a)
+/* One delivery. `push` 0 is the gate's verdict as it always was. `push` 1
+ * (P88) is a note FROM THE PUSH: its identity check named commits, and the
+ * lead must hear of it. It differs in what is true of a push: the note says
+ * "Host push" and is named <stamp>-push-<SHA8>.md (a refusal by the push is
+ * not a verdict of the gate, and a lead that read "Host gate" would look for
+ * a gate run that does not exist); there is NO digest line and NO
+ * host.notifyCommand (digest.md is the gate's record of verdicts and its
+ * readers take every line as one; the push's own channel to the operator is
+ * the tick's page), and no gate home is made. The note and the inject are
+ * the same machinery. */
+static int
+notify_deliver(const char *config_path, const char *inbox_arg,
+               const char *sha8, const char *text, const char *attach,
+               struct jc_arena *a, int push)
 {
+    const char *src = push ? "push" : "gate";
+    const char *src_title = push ? "Host push" : "Host gate";
     struct jc_harness_config cfg;
     char dir[NOTIFY_PATH_CAP];
     char gate[NOTIFY_PATH_CAP];
@@ -580,7 +592,7 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
     /* mkdir -p the gate home and the inbox (behaviour 10; the reference makes
      * the gate home, the port makes both, idempotent). A gate home that cannot
      * be created REFUSES naming it, before any write. */
-    if (jc_mkdir_p(gate) != JC_OK) {
+    if (!push && jc_mkdir_p(gate) != JC_OK) {
         notify_refuse("could not create the gate home %s (the digest.md lives "
                       "there); refusing before any write", gate);
         return 2;
@@ -600,10 +612,10 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
     if (scratch) {
         jc_snprintf(mid, sizeof mid,
                     "REHEARSAL (scratch inbox, nothing is delivered to the "
-                    "lead) -- Host gate (automatic, %s): %s", now, text);
+                    "lead) -- %s (automatic, %s): %s", src_title, now, text);
     } else {
-        jc_snprintf(mid, sizeof mid, "Host gate (automatic, %s): %s", now,
-                    text);
+        jc_snprintf(mid, sizeof mid, "%s (automatic, %s): %s", src_title,
+                    now, text);
     }
 
     /* Assemble the note content (behaviour 1):
@@ -625,11 +637,17 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
                              ? NOTIFY_ATTACH_CAP : (size_t)ast.st_size;
             af = fopen(attach, "rb");
         }
-        jc_snprintf(header, sizeof header, "# Host gate: %s\n\n%s\n\n",
-                    sha8, mid);
-        jc_snprintf(records, sizeof records,
-                    "Records on the host: %s/%s/ (the supervisor reads them; "
-                    "you need not).\n", gate, sha8);
+        jc_snprintf(header, sizeof header, "# %s: %s\n\n%s\n\n",
+                    src_title, sha8, mid);
+        if (push) {
+            jc_snprintf(records, sizeof records,
+                        "The same lines are in the host's push log (the "
+                        "supervisor reads it; you need not).\n");
+        } else {
+            jc_snprintf(records, sizeof records,
+                        "Records on the host: %s/%s/ (the supervisor reads "
+                        "them; you need not).\n", gate, sha8);
+        }
         note_cap = strlen(header) + strlen(records) + attach_bytes + 64;
         note = (char *)malloc(note_cap);
         if (note == NULL) {
@@ -664,11 +682,36 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
     /* The note filename (behaviour 1, byte-identical to the reference's
      * gate-note.sh:16 `f=$INBOX/$stamp-gate-$s.md` with $s the FULL sha8):
      * <inbox>/<stamp>-gate-<sha8>.md. */
-    if (jc_snprintf(note_path, sizeof note_path, "%s/%s-gate-%s.md",
-                    inbox, stamp, sha8) >= (int)sizeof note_path) {
+    if (jc_snprintf(note_path, sizeof note_path, "%s/%s-%s-%s.md",
+                    inbox, stamp, src, sha8) >= (int)sizeof note_path) {
         free(note);
         notify_refuse("the note path is too long");
         return 2;
+    }
+    if (push) {
+        /* A push note NEVER replaces a file. The stamp is to the minute, as
+         * every name in the drive's inbox is, so two sets of one minute that
+         * begin with the same commit share a name, and the atomic write
+         * below would put the second note in the first one's place: a note
+         * the lead has not read would be lost. If the name is taken, the
+         * note is <stamp>-push-<SHA8>-2.md, then -3, up to -99; beyond that
+         * the delivery is refused, and the tick keeps the note for its next
+         * run. (A verdict's name stays the reference's.) */
+        struct stat nst;
+        int k = 1;
+
+        while (stat(note_path, &nst) == 0) {
+            k++;
+            if (k > 99 ||
+                jc_snprintf(note_path, sizeof note_path, "%s/%s-%s-%s-%d.md",
+                            inbox, stamp, src, sha8, k)
+                    >= (int)sizeof note_path) {
+                free(note);
+                notify_refuse("the inbox already holds 99 push notes of "
+                              "this minute for %s; not written", sha8);
+                return 2;
+            }
+        }
     }
     if (!notify_write_atomic(note_path, note, (size_t)note_len)) {
         free(note);
@@ -680,23 +723,26 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
 
     /* The digest line (behaviour 7, byte-identical): <now> gate <sha>:
      * [REHEARSAL: ]<TEXT> appended to <gate>/digest.md. */
-    if (jc_snprintf(digest_path, sizeof digest_path, "%s/digest.md", gate)
-        >= (int)sizeof digest_path) {
-        notify_refuse("the digest path is too long");
-        return 2;
-    }
-    if (scratch) {
-        jc_snprintf(digest_line, sizeof digest_line,
-                    "%s gate %s: REHEARSAL: %s", now, sha8, text);
-    } else {
-        jc_snprintf(digest_line, sizeof digest_line, "%s gate %s: %s", now,
-                    sha8, text);
-    }
-    if (!notify_append_line(digest_path, digest_line)) {
-        notify_refuse("could not append the digest line to %s (the gate home "
-                      "%s is not writable?)", digest_path, gate);
-        return 2;
-    }
+    digest_path[0] = '\0';
+    if (!push) {
+        if (jc_snprintf(digest_path, sizeof digest_path, "%s/digest.md", gate)
+            >= (int)sizeof digest_path) {
+            notify_refuse("the digest path is too long");
+            return 2;
+        }
+        if (scratch) {
+            jc_snprintf(digest_line, sizeof digest_line,
+                        "%s gate %s: REHEARSAL: %s", now, sha8, text);
+        } else {
+            jc_snprintf(digest_line, sizeof digest_line, "%s gate %s: %s", now,
+                        sha8, text);
+        }
+        if (!notify_append_line(digest_path, digest_line)) {
+            notify_refuse("could not append the digest line to %s (the gate home "
+                          "%s is not writable?)", digest_path, gate);
+            return 2;
+        }
+    }   /* !push: a push writes no digest line */
 
     /* The inject (behaviours 4-5): the newest run under <dir>/runs, LIVE iff it
      * exists AND its ctl/lead.sock is a REAL SOCKET AND its meta.txt has no
@@ -778,7 +824,7 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
      * named on stderr); an ABSENT hook runs nothing and errors nothing (the
      * pageCommand idiom). */
     hook_rc = 0;
-    if (cfg.host_notify_command != NULL
+    if (!push && cfg.host_notify_command != NULL
         && cfg.host_notify_command[0] != '\0') {
         char *line = (char *)malloc(strlen(cfg.host_notify_command) + 1);
         char *tok;
@@ -831,11 +877,28 @@ jc_harness_notify(const char *config_path, const char *inbox_arg,
      * byte-identical: <now> gate <sha>: note <basename>; <inj>. */
     notify_basename(note_path, note_base, sizeof note_base);
     jc_snprintf(watch_line, sizeof watch_line,
-                "%s gate %s: note %s; %s\n", now, sha8, note_base, inj);
+                "%s %s %s: note %s; %s\n", now, src, sha8, note_base, inj);
     fputs(watch_line, stdout);
     fflush(stdout);
 
     /* The rc: the verdict was delivered (note + digest written, hook run or
      * absent). The inject's and the hook's rcs are NEVER fatal. */
     return 0;
+}
+
+int
+jc_harness_notify(const char *config_path, const char *inbox_arg,
+                  const char *sha8, const char *text, const char *attach,
+                  struct jc_arena *a)
+{
+    return notify_deliver(config_path, inbox_arg, sha8, text, attach, a, 0);
+}
+
+/* jc_harness_notify_push (exported; P88): the note and the inject for a
+ * finding of the push's identity check. See notify_deliver. */
+int
+jc_harness_notify_push(const char *config_path, const char *sha8,
+                       const char *text, struct jc_arena *a)
+{
+    return notify_deliver(config_path, NULL, sha8, text, NULL, a, 1);
 }

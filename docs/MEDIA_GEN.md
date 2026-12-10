@@ -20,7 +20,7 @@ a model entry to your config with the `image` and/or `audio` role. Its
 ```jsonc
 {
   "models": [
-    { "name": "chat", "provider": "openai", "model": "...", "roles": ["chat"] },
+    { "name": "chat", "provider": "openai", "apiBase": "http://localhost:1234/v1", "model": "...", "roles": ["chat"] },
 
     { "name": "img", "provider": "openai", "model": "dall-e-3",
       "apiBase": "https://api.openai.com", "apiKeyEnv": "OPENAI_API_KEY",

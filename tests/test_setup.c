@@ -293,6 +293,23 @@ static void test_start_script(void)
     JC_CHECK(strstr(sb.data, "&& . \"$HOME/.jichi.env\"") != NULL);
     jc_sb_free(&sb);
 
+    /* G3 (2026-11-28): with the config in a place jichi finds by itself, the
+     * script starts PLAIN jichi in its own directory, so it reads the global
+     * file and the project file merged -- what typing `jichi` there does. It
+     * used to pass --config, which replaces both with one file. A config in a
+     * place jichi does not look must still be passed. */
+    jc_sb_init(&sb);
+    jc_setup_start_script(dev, "local/config.json", &sb);
+    JC_CHECK(strstr(sb.data, "cd \"$(dirname \"$0\")\"") != NULL);
+    JC_CHECK(strstr(sb.data, "--config \"$CONFIG\"") == NULL);
+    JC_CHECK(strstr(sb.data, "JICHI_CONFIG") != NULL);   /* the way to one file */
+    jc_sb_free(&sb);
+    jc_sb_init(&sb);
+    jc_setup_start_script(dev, "/somewhere/else/custom.json", &sb);
+    JC_CHECK(strstr(sb.data, "--config \"$CONFIG\"") != NULL);
+    JC_CHECK(strstr(sb.data, "/somewhere/else/custom.json") != NULL);
+    jc_sb_free(&sb);
+
     /* ...and the plan-mode script too, not just the default one. */
     jc_sb_init(&sb);
     jc_setup_start_script(rev, "local/config.json", &sb);

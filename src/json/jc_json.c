@@ -6,6 +6,7 @@
 #include "jc_json.h"
 #include "jc_str.h"
 #include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -54,6 +55,24 @@ static int json_str_to_double(const char *s, double *out)
     if (*end != '\0') {
         return 0;
     }
+    /* M1280 (ireko course 4b.4): refuse a value that is not finite. strtod
+     * reads the words "nan", "inf" and "-inf", and a too-large literal such as
+     * "1e999", as NaN or plus/minus infinity. Until this check they were
+     * accepted as a number-in-a-string and reached jc_json_clamp_int, whose
+     * arms read NaN as 0 and +infinity as the type's max -- and for
+     * read_file's limit, whose default is 0 = "no limit", {"limit":"nan"}
+     * then returned every line: the door M168b closed for {"limit":"200 lines"},
+     * reopened by a word. A JSON number is always finite, so a string that
+     * reads non-finite is not a number the sender meant as a quantity; refuse
+     * it as prose is refused and let the caller's default stand. The
+     * bare-number route (parse_number) is untouched: there a huge literal IS a
+     * number, kept and clamped at read time. */
+    /* C89 has no classification macros (portability_lint check 45): NaN is
+     * the one value unequal to itself, and an infinity minus itself is NaN, so
+     * the two tests below refuse exactly the non-finite values. */
+    if (v != v || v - v != 0.0) {
+        return 0;
+    }
     *out = v;
     return 1;
 }
@@ -82,7 +101,7 @@ double jc_json_get_num_lenient(const cJSON *o, const char *key, double dflt)
  * clamp it into the target's range, so the caller never performs that cast on
  * an out-of-range double.
  *
- * The shape is cJSON's own number_to_int (src/json/cJSON.c:282), extended to the
+ * The shape is cJSON's own number_to_int (src/json/cJSON.c:383), extended to the
  * other widths. The rules, for every one of the four:
  *   NaN            -> 0
  *   +infinity      -> the type's max

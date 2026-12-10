@@ -1,0 +1,2 @@
+src/x.c:12:5: error: expected ';' before 'return'
+make: *** [Makefile:9: x.o] Error 1

@@ -1,0 +1,15 @@
+# words of the format the prop_jsonrepair target parses, one per line
+'
+"
+True
+False
+None
+,}
+,]
+//
+/*
+*/
+```
+{
+[
+:\x20

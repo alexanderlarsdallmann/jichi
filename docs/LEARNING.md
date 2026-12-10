@@ -4,7 +4,9 @@ jichi records what its agents do — telemetry, the autonomy journal, and
 session transcripts. The **learning loop** feeds that back: it mines recurring
 problems and turns them into durable lessons (memory notes + skills) so the
 agent stops repeating the same mistakes. It is **manual** and **propose-only** —
-you run it deliberately and review before anything is written.
+you run it deliberately and review before anything is written. `/learn` is the
+**agent's** lesson loop: its answer is a draft of lessons *for the agent*, saved
+for `jichi learn apply`. For your own learning run `jichi guide learner`.
 
 Three steps:
 

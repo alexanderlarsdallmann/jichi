@@ -612,7 +612,7 @@ void test_bg(void)
     jc_sb_free(&sb);
     /* Frees buffers and SIGTERM/KILLs every live child (no zombies under ASan/
      * valgrind). */
-    jc_bg_mgr_free(&m);
+    jc_bg_mgr_free(&m, NULL);
 
     /* Finished slots are reclaimed: more than JC_BG_MAX *lifetime* starts
      * succeed as long as prior ones have exited (regression test for the
@@ -633,7 +633,7 @@ void test_bg(void)
         }
         JC_CHECK(total == JC_BG_MAX + 4);
         jc_sb_free(&sb2);
-        jc_bg_mgr_free(&m2);
+        jc_bg_mgr_free(&m2, NULL);
     }
 
     if (home_save[0] != '\0') {

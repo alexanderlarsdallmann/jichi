@@ -55,6 +55,9 @@
  * CLOSING-boundary drain (M1192 cell 4). */
 static int serve_pending(struct jc_app *app, struct jc_control *c,
                          long wait_ms, int abort_mode);
+/* F38: the end-of-run report (below jc_control_close) journals. */
+static void journal_cmd(struct jc_app *app, const char *cmd, const char *text,
+                        int extend, long credited);
 
 void jc_control_default_path(char *out, jc_size cap)
 {
@@ -191,6 +194,75 @@ void jc_control_close(struct jc_control *c)
     c->app = NULL;
     jc_sb_free(&c->pending);
     jc_sb_free(&c->pending_from);
+}
+
+long jc_control_unapplied(const struct jc_app *app, const struct jc_control *c)
+{
+    long n = 0;
+
+    if (c != NULL) {
+        n += c->pending_notes;
+    }
+    /* Folded and never sent: only the LEAD's own folds are counted here
+     * (c->folded_notes); a pool child's counters belong to its parent. */
+    if (app != NULL && c != NULL && c->folded_notes > 0 &&
+        app->pool_notes_folded > app->pool_notes_sent) {
+        long gap = app->pool_notes_folded - app->pool_notes_sent;
+        n += (gap < c->folded_notes) ? gap : c->folded_notes;
+    }
+    return n;
+}
+
+void jc_control_report_unapplied(struct jc_app *app, struct jc_control *c)
+{
+    long n;
+    char txt[96];
+    cJSON *o;
+    int w;
+
+    if (app == NULL || c == NULL) {
+        return;
+    }
+    /* The channel is not served during a model call, so a command sent
+     * during the run's LAST call still waits in the listen backlog. Serve it
+     * now, while the telemetry log is open: an inject is refused (closing)
+     * and counted, so that the report below is its record even when its
+     * sender has given up waiting (the client's wait is 300 s). */
+    c->closing = 1;
+    if (c->listen_fd >= 0 && c->serve_pid == (long)getpid()) {
+        (void)serve_pending(app, c, 0, 1);
+    }
+    n = jc_control_unapplied(app, c) + c->refused_at_end;
+    c->reported = 1;
+    if (n <= 0) {
+        return;
+    }
+    /* For a person and for a supervisor's log: not a log line, so -q does
+     * not silence it. */
+    if (c->refused_at_end > 0) {
+        fprintf(stderr, "[control] %ld operator note%s not applied: the run "
+                "ended before its next model call (%ld arrived during or "
+                "after its last model call and %s refused)\n", n,
+                n == 1 ? " was" : "s were", c->refused_at_end,
+                c->refused_at_end == 1 ? "was" : "were");
+    } else {
+        fprintf(stderr, "[control] %ld operator note%s not applied: the run "
+                "ended before its next model call\n", n,
+                n == 1 ? " was" : "s were");
+    }
+    o = jc_app_telem_begin(app, "inject_unapplied");
+    if (o != NULL) {
+        cJSON_AddNumberToObject(o, "count", (double)n);
+        cJSON_AddNumberToObject(o, "queued", (double)c->pending_notes);
+        cJSON_AddNumberToObject(o, "refused", (double)c->refused_at_end);
+        jc_app_telem_end(app, o);
+    }
+    w = jc_snprintf(txt, sizeof txt, "count=%ld refused=%ld", n,
+                    c->refused_at_end);
+    if (w < 0 || w >= (int)sizeof txt) {
+        txt[0] = '\0';   /* a cut count is a different count */
+    }
+    journal_cmd(app, "inject-unapplied", txt, 0, -1);
 }
 
 /* Read one bounded request line from `fd` (the client writes immediately;
@@ -435,6 +507,20 @@ static int serve_pending(struct jc_app *app, struct jc_control *c,
             write_reply(fd, status_reply(app, c));
             break;
         case JC_CTL_INJECT:
+            if (c->closing) {
+                /* F38: the run has ended. A note taken now would be dropped
+                 * without a word; it is refused and counted. After the
+                 * report the telemetry log is closed, and stderr is all
+                 * that is left. */
+                c->refused_at_end++;
+                if (c->reported) {
+                    fprintf(stderr, "[control] an operator note arrived "
+                            "after the run's end and was refused\n");
+                }
+                write_reply(fd, jc_control_build_err(
+                    "the run has ended; the note was not queued"));
+                break;
+            }
             if (c->pending.len + strlen(cmd.text) > CONTROL_PENDING_MAX) {
                 write_reply(fd, jc_control_build_err("steering queue full"));
                 break;
@@ -448,7 +534,7 @@ static int serve_pending(struct jc_app *app, struct jc_control *c,
             c->injected++; /* M1045: accepted this run (the journal's live view) */
             c->pending_notes++; /* M1045-b: the note is now queued in `pending` */
             journal_cmd(app, "inject", cmd.text, 0, -1);
-            write_reply(fd, jc_control_build_ok("applied at next model call"));
+            write_reply(fd, jc_control_build_ok(JC_CTL_INJECT_NOTE));
             break;
         case JC_CTL_PAUSE:
             c->paused = 1;
@@ -756,6 +842,9 @@ int jc_control_boundary(struct jc_app *app, struct jc_history *hist)
                 if (line[0] != '\0') {
                     jc_history_add_operator(hist, line);
                     folded = 1;
+                    /* F22: counted here; a model request that follows makes
+                     * the line "read" (jc_agent.c). */
+                    app->pool_notes_folded++;
                 }
                 free(line);
             }
@@ -842,6 +931,11 @@ int jc_control_boundary(struct jc_app *app, struct jc_history *hist)
         jc_sb_init(&c->pending);
         jc_sb_free(&c->pending_from);
         jc_sb_init(&c->pending_from);
+        /* F38: folded is not applied. The request that is built next makes
+         * them applied (jc_agent.c sets pool_notes_sent); a run that ends
+         * here leaves the two counts apart. */
+        app->pool_notes_folded += c->pending_notes;
+        c->folded_notes += c->pending_notes;
         c->pending_notes = 0; /* M1045-b: the fold emptied the buffer */
         return 1;
     }

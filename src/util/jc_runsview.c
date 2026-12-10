@@ -211,10 +211,12 @@ static void feed_event(struct jc_run_summary *s, const char *line,
          * announces itself on stderr exactly once. Counting it here is what makes
          * "this run did less than I expected" answerable after the fact. */
         double n = jc_json_get_num(o, "adopted", 1.0);
-        s->constraints += (long)(n > 0.0 ? n : 1.0);
+        /* A journal line can say 1e300 (F28): bounded, so that neither the
+         * conversion nor the sum can leave what a long holds. */
+        s->constraints += jc_json_clamp_long(n > 0.0 ? (n < 1.0e6 ? n : 1.0e6) : 1.0);
     } else if (strcmp(ev, "out_of_scope") == 0) {
         double n = jc_json_get_num(o, "paths", 1.0);
-        s->out_of_scope += (long)(n > 0.0 ? n : 1.0);
+        s->out_of_scope += jc_json_clamp_long(n > 0.0 ? (n < 1.0e6 ? n : 1.0e6) : 1.0);
     } else if (strcmp(ev, "attempt") == 0) {
         /* M898: the run was an `attempt`; its verdict, not the turn's outcome,
          * is the grade. */
@@ -270,7 +272,7 @@ static void fmt_when(double ts, char *buf, jc_size cap)
         return;
     }
     /* M839: UTC where the local zone is unusable (jc_platform.h). */
-    if (jc_localtime_checked((long)ts, &tm) < 0 ||
+    if (jc_localtime_checked(jc_json_clamp_long(ts), &tm) < 0 ||
         strftime(buf, cap, "%m-%d %H:%M", &tm) == 0) {
         jc_snprintf(buf, cap, "%.0f", ts);
     }

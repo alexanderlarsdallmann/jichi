@@ -37,6 +37,11 @@ int tu_arg_bool(const cJSON *args, const char *key, int dflt);
  * absent key gives 0 with *present 0; a readable value gives 0 or 1; a value
  * that cannot be read as true or false gives 1, the fenced side. */
 int tu_arg_fence(const cJSON *args, const char *key, int *present);
+/* tu_arg_fence, and what it could not read: `bad` (at least 2 bytes) gets the
+ * value as written, cut and in ASCII, when the key was present and
+ * unreadable, and "" otherwise. For the caller that records it (def-415). */
+int tu_arg_fence_note(const cJSON *args, const char *key, int *present,
+                      char *bad, jc_size badcap);
 int tu_arg_int(const cJSON *args, const char *key, int dflt);
 
 /* Schema construction. */

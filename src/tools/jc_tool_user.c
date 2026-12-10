@@ -63,8 +63,17 @@ static int scalar_value(const cJSON *v, char *buf, jc_size cap)
     }
     if (cJSON_IsNumber(v)) {
         double d = v->valuedouble;
-        if (d == (double)(long)d) jc_snprintf(buf, cap, "%ld", (long)d);
-        else jc_snprintf(buf, cap, "%g", d);
+        /* A MODEL writes this number. Outside the range a long holds, the
+         * conversion was undefined (F28): 1e300 printed LONG_MIN into the
+         * user's command on x86-64. Inside +-2^53 every integral double is
+         * an exact long; anything else is printed as the number it is. */
+        long ld = jc_json_clamp_long(d);
+        if (d >= -9007199254740992.0 && d <= 9007199254740992.0 &&
+            d == (double)ld) {
+            jc_snprintf(buf, cap, "%ld", ld);
+        } else {
+            jc_snprintf(buf, cap, "%g", d);
+        }
         return 1;
     }
     return 0;

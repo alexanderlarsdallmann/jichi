@@ -53,10 +53,12 @@ int jc_gateref_select(const char *file_list,
                       int *redfirst);
 
 /* The DRIVER verdict (redfirst.sh:43-46). Given the captured output text and
- * the child's rc: `word_out` receives "RED", "GREEN" or "SKIP"; `ok_out` the
- * count of `^ok` lines; `no_out` the count of `^not ok` lines. SKIP: the text
- * matches `^1\.\.0 *# *skip` or `# SKIP` (case-insensitive) AND no == 0 AND
- * ok == 0. RED: rc != 0 OR no > 0. GREEN: otherwise. Returns 0 on success. */
+ * the child's rc: `word_out` receives "SKIP", "INVALID", "RED", or "GREEN";
+ * `ok_out` the count of `^ok` lines; `no_out` the count of `^not ok` lines.
+ * Precedence: SKIP (skip line AND no==0 AND ok==0) > INVALID (no ok lines AND
+ * text contains `is not built` or `: not found`) > RED (rc!=0 OR no>0) > GREEN.
+ * INVALID word: `INVALID (the fixture never ran: <m>)` where `<m>` = first
+ * leftmost match of `[^ ]*(is not built|: not found)`. Returns 0 on success. */
 int jc_gateref_driver_verdict(const char *text, int rc,
                               char *word_out, size_t word_cap,
                               int *ok_out, int *no_out);
@@ -98,13 +100,68 @@ int jc_gateref_unit_line(const char *s8, const char *word,
                          const char *subj, char *line, size_t cap);
 
 /* The SUMMARY line (redfirst.sh:59): `redfirst: <n> red-first commit(s), <nr>
- * red, <ng> green, <ns> skip\n`. n = red-first COMMITS (not checks); nr/ng/ns
- * count CHECKS (a commit with 1 driver + 1 unit can add to two counters). */
-int jc_gateref_summary_line(int n, int nr, int ng, int ns,
+ * red, <ng> green, <ns> skip, <ni> invalid; with docs beside the tests: <nd>
+ * [: <dlist>]; not replayed: <nn> claimed red-first (a red-first subject on a
+ * commit that also changes a file outside tests/, docs/internal/ and the .md
+ * docs)[: <nlist>]\n`. dlist/nlist absent (and their leading `:`) when their
+ * count is 0. */
+int jc_gateref_summary_line(int n, int nr, int ng, int ns, int ni,
+                            int nd, const char *dlist,
+                            int nn, const char *nlist,
                             char *line, size_t cap);
 
 /* The records line (the sweep/ci idiom): `records: <dir>\n`. */
 int jc_gateref_records_line(const char *dir, char *line, size_t cap);
+
+/* --- the claim gate and outside-doc classifier (C1-C3) -------------------- */
+
+/* jc_gateref_claim (C1, redfirst.sh:68-70): 1 when the subject line matches
+ * ANY of the five alternates (extended regex, any position):
+ *   1. `\(RED\)` -- literal ` (RED)`;
+ *   2. `RED FIRST`;
+ *   3. `(^|[ (,])RED:` -- RED: at start or after space/(/;
+ *   4. `[Rr][Ee][Dd][- ][Ff][Ii][Rr][Ss][Tt](:| --|\))` -- red-first etc;
+ *   5. prose form: `(^|[ (,])RED ([A-Za-z0-9_.-]+ ){0,2}(drivers?|cells?|tests?)([^A-Za-z]|$)`.
+ * Returns 1 for positives like `(RED)`, `RED FIRST`, `RED:`, `red first:`,
+ * `the RED gdprose driver`; 0 otherwise (including bare `RED`). */
+int jc_gateref_claim(const char *subject);
+
+/* The outside-doc classifier (C2/C3): a doc matches `^(docs/.*|[^/]+)\.md$`.
+ * Returns 1 when file path is docs/<anything>.md or top-level *.md, 0 otherwise. */
+int jc_gateref_file_is_doc(const char *path);
+
+/* jc_gateref_notreplayed_line (C2, redfirst.sh:78): bytes:
+ * `<s8> NOT REPLAYED: the subject claims red-first, but the commit also changes
+ * <no> file(s) outside tests/, docs/internal/ and the .md docs (<nondoc first 3,
+ * space-joined, trailing space stripped>) -- <subj70>\n` */
+int jc_gateref_notreplayed_line(const char *s8, int no, const char *nondoc_first3,
+                                const char *subj,
+                                char *line, size_t cap);
+
+/* jc_gateref_withdocs_line (C3, redfirst.sh:84): bytes:
+ * `<s8> WITH DOCS: replayed as red-first; besides its tests it changes only
+ * .md docs (<outs first 3, space-joined, trailing space stripped>[ ...]) -- <subj70>\n`;
+ * ` ...` appended IFF more than 3 outside files. */
+int jc_gateref_withdocs_line(const char *s8, int n_outs, const char *outs_first3,
+                             const char *subj,
+                             char *line, size_t cap);
+
+/* jc_gateref_stageinvalid_line (C5a, redfirst.sh:96): bytes:
+ * `<s8> INVALID: the build exited 0 but left no<miss> -- nothing observed
+ * (<subj70>): see <out>/<s8>-build.log\n`; `<miss>` = space-prefixed missing basenames. */
+int jc_gateref_stageinvalid_line(const char *s8, const char *miss,
+                                 const char *subj, const char *out,
+                                 char *line, size_t cap);
+
+/* jc_gateref_expected_bins (C5a, redfirst.sh:88-89): returns which of
+ * jichi/jichi-harness are expected. The rule is `^HARNESS_BIN *=` in the
+ * CHECKED-OUT Makefile. For the shimmable `--redfirst-run` surface the
+ * missing-binary check is SKIPPED (a stand-in's binary promise is uncheckable);
+ * shimmed=1 means skip the check (all stub cells unaffected). Returns 1 if
+ * jichi is expected, 2 if jichi-harness too (bins="jichi jichi-harness"), 0
+ * on OOM (sets *out to ""). */
+int jc_gateref_expected_bins(const char *makefile_text, int shimmed,
+                             char *bins_out, size_t bins_cap);
 
 /* The WORKDIR + CMD joined command string (for unit testing).
  * `out` receives `cd '<workdir>' && <cmd>` when workdir is non-empty,

@@ -69,11 +69,12 @@ t_plan 47
 smoke_home
 export TZ=UTC
 tmp=$(smoke_tmp)
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi-harness -s) >/dev/null 2>&1
 "$BIN" --version > "$tmp/binv" 2>/dev/null
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
+# The driver does not build its subject (smoke_lint check 26, F34): `make smoke`
+# has built it, and a make from here could relink or delete it.
+[ -x "$HBIN" ] || { echo "not ok - the harness binary $HBIN is not built (run make jichi-harness first)" >&2; exit 1; }
 
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
@@ -800,6 +801,7 @@ fi
 # --- 34 (item 3 --park): drive dir + different CWD; run page verb with --park (bounded idiom)
 # Assert <drive>/STOP exists AND no STOP in CWD. Pin the park arm's two lines.
 # Fix: use --fresh-s 700 (not 600) so now-lastf=658 <= 700 and the page condition fires.
+# F10/U5: add the U5 "not installed" line asserting park needs jhp-park.path.
 rm -f "$D/STOP" "$tmp/STOP" "$D/page.state" 2>/dev/null || true
 mkdir -p "$D"
 printf 'ok --live: tool calling observed' > "$tmp/modelline"
@@ -809,8 +811,8 @@ cfg_write "" "" "" "" ""
 run_harness page --state "$D/page.state" --out "$D/page.out" --now 3158 --after-s 60 --fresh-s 700 --park
 RC=$?
 if [ "$RC" -eq 0 ] && [ -f "$D/STOP" ] && [ ! -f "$tmp/STOP" ]; then
-    # Check the park lines are printed (they should be the park command and touch)
-    if grep -qF 'park --interval 60' "$tmp/oh" && grep -qF 'touch "' "$tmp/oh"; then
+    # Check the park lines are printed (they should be the park command, U5, and touch)
+    if grep -qF 'park --interval 60' "$tmp/oh" && grep -qF 'touch "' "$tmp/oh" && grep -qF 'parking needs the generated unit jhp-park.path' "$tmp/oh"; then
         t_ok "34: item 3 --park -- drive dir STOP created, CWD empty, park lines printed"
     else
         t_fail "34: item 3 expected STOP in drive, CWD empty, and park lines (got rc=$RC: $(tr '\n' '|' < \"$tmp/oh\" | head_bytes 160))"
@@ -827,8 +829,8 @@ cfg_write "" "" "" "" ""
 run_harness page --state "$D/page.state" --out "$D/page.out" --now 3158 --after-s 60 --fresh-s 700
 RC=$?
 if [ "$RC" -eq 0 ] && [ ! -f "$D/STOP" ] && [ ! -f "$tmp/STOP" ]; then
-    # Check the would: lines are printed (they should be the park command and would: touch)
-    if grep -qF 'park --interval 60' "$tmp/oh" && grep -qF 'would: touch "' "$tmp/oh"; then
+    # Check the would: lines are printed (they should be the park command, would: touch, and U5)
+    if grep -qF 'park --interval 60' "$tmp/oh" && grep -qF 'would: touch "' "$tmp/oh" && grep -qF 'parking needs the generated unit jhp-park.path' "$tmp/oh"; then
         t_ok "35: item 4 --park would arm -- no STOP created, would: lines printed"
     else
         t_fail "35: item 4 expected no STOP, would: lines (got rc=$RC: $(tr '\n' '|' < \"$tmp/oh\" | head_bytes 160))"

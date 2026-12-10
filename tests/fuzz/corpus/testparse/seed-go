@@ -1,0 +1,4 @@
+--- FAIL: TestParse (0.00s)
+    x_test.go:12: got 1, want 2
+FAIL
+ok  	pkg/a	0.003s

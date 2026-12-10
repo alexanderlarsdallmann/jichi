@@ -534,6 +534,86 @@ static void test_convert_opencode_tools_lenient(void)
     jc_arena_free(a);
 }
 
+/* F37 (the decision of 2026-11-17, in the converter): an opencode agent's
+ * `tools` map decides whether the converted profile may write. A value there
+ * that is no boolean at all -- `"edit": "flase"`, a typo meant as false -- used
+ * to take the reader's fallback, which outside allow-list mode is "enabled":
+ * the agent a person had fenced converted to a writable profile, silently.
+ * It converts read-only now, and a warning names the agent and the key. The
+ * two controls keep the check honest: readable values still mean what they
+ * say, in both directions. */
+static const char *OPENCODE_TOOLS_UNREADABLE =
+    "{\n"
+    "  \"model\": \"anthropic/claude\",\n"
+    "  \"agent\": {\n"
+    "    \"ctl-fenced\": {\n"
+    "      \"tools\": { \"edit\": false, \"write\": false } },\n"
+    "    \"ctl-writable\": {\n"
+    "      \"tools\": { \"edit\": true, \"write\": true } },\n"
+    "    \"edit-typo\": {\n"
+    "      \"tools\": { \"edit\": \"flase\", \"write\": false } },\n"
+    "    \"write-null\": {\n"
+    "      \"tools\": { \"edit\": false, \"write\": null } },\n"
+    "    \"star-typo\": {\n"
+    "      \"tools\": { \"*\": \"flase\", \"read\": true } },\n"
+    "    \"bash-typo\": {\n"
+    "      \"tools\": { \"*\": false, \"read\": true, \"bash\": \"ture\" } }\n"
+    "  }\n"
+    "}\n";
+
+/* 1 = `readonly: true`, 0 = `readonly: false`, -1 = no readonly key */
+static int agent_ro(const struct jc_ir *ir, const char *name,
+                    struct jc_arena *a)
+{
+    const char *md = find_asset(ir, name);
+    struct jc_md_doc doc;
+    const char *v = NULL;
+    int r = -1;
+
+    if (md == NULL) {
+        return -9;
+    }
+    jc_md_parse(md, a, &doc);
+    if (doc.front != NULL) {
+        v = jc_yaml_get_str(doc.front, "readonly", NULL);
+    }
+    if (v != NULL) {
+        r = (strcmp(v, "true") == 0) ? 1 : 0;
+    }
+    jc_md_free(&doc);
+    return r;
+}
+
+static void test_convert_opencode_tools_unreadable(void)
+{
+    struct jc_arena *a = jc_arena_new(0);
+    struct jc_convert_result res;
+    int i;
+    int named = 0;
+
+    JC_CHECK(jc_convert_run(OPENCODE_TOOLS_UNREADABLE, JC_SRC_OPENCODE, &res, a)
+             == JC_OK);
+    JC_CHECK(agent_ro(res.ir, "agents/ctl-fenced", a) == 1);
+    JC_CHECK(agent_ro(res.ir, "agents/ctl-writable", a) == -1);
+    JC_CHECK(agent_ro(res.ir, "agents/edit-typo", a) == 1);
+    JC_CHECK(agent_ro(res.ir, "agents/write-null", a) == 1);
+    JC_CHECK(agent_ro(res.ir, "agents/star-typo", a) == 1);
+    JC_CHECK(agent_ro(res.ir, "agents/bash-typo", a) == 1);
+    /* One warning per unreadable agent, naming the agent and the key; none
+     * for the two controls. */
+    for (i = 0; i < res.warning_count; i++) {
+        const char *w = res.warnings[i];
+        if (strstr(w, "edit-typo") != NULL && strstr(w, "edit") != NULL) { named |= 1; }
+        if (strstr(w, "write-null") != NULL && strstr(w, "write") != NULL) { named |= 2; }
+        if (strstr(w, "star-typo") != NULL && strstr(w, "\"*\"") != NULL) { named |= 4; }
+        if (strstr(w, "bash-typo") != NULL && strstr(w, "bash") != NULL) { named |= 8; }
+        JC_CHECK(strstr(w, "ctl-") == NULL);
+    }
+    JC_CHECK(named == 15);
+    free(res.json);
+    jc_arena_free(a);
+}
+
 /* #1: Claude Code config tree -> jichi config + assets. Uses a temp dir. */
 static void test_convert_claude(void)
 {
@@ -730,6 +810,7 @@ void test_convert(void)
     test_convert_continue_mcp();
     test_convert_assets_roundtrip();
     test_convert_opencode_tools_lenient(); /* M843 */
+    test_convert_opencode_tools_unreadable(); /* F37 */
     test_convert_claude();
     test_yaml_depth_bound();               /* M1015 A-04 */
 }

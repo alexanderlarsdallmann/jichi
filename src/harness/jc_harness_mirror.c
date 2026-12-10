@@ -39,10 +39,13 @@
 #include "jc_harness_mirror.h"
 
 #include "jc_harness_config.h"
+#include "jc_harness_notify.h"  /* M1287: the note to the lead (B5) */
+#include "jc_hp_gateledger.h"  /* M1287: the ledger's rule, one rule with the gate and the push (B3) */
 #include "jc_snprintf.h"
 #include "jc_str.h"
 #include "jc_vec.h"
 #include "jc_proc.h"
+#include "jc_utf8.h"    /* jc_utf8_trunc_len: no byte-counted %.Ns cut (utf8_cut_lint) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,6 +70,10 @@
 /* The first 200 bytes of a failed git child's output (M1053's git_must
  * idiom). */
 #define MIRROR_ERR_CUT 200
+
+/* A commit id's first 8 characters for a report line, cut at a UTF-8 boundary
+ * (utf8_cut_lint: no new byte-counted %.Ns cut). An id is hex, so this is 8. */
+#define MID_SHA8(s) ((int)(strlen((s)) > 8 ? jc_utf8_trunc_len((s), 8) : strlen((s))))
 
 static void
 refuse(const char *fmt, ...)
@@ -493,6 +500,52 @@ first_line(struct jc_sb *out, struct jc_arena *a)
     return s;
 }
 
+/* ---- M1287: the identity check at the team->mirror fetch -------------------
+ * The dial host.mirrorIdentity: off (the default, absent or the word "off"
+ * = today's behaviour byte for byte), warn (main moves, the bad commits are
+ * named as a warning) or refuse (main is HELD, the bad commits are named,
+ * a note goes to the lead). The loader keeps the word as written; mid_dial
+ * reads it and the fetch refuses a word it does not know (exit 2, no
+ * fetch), as the push's dials do (a misspelt "refuse" is never read as
+ * off). The judge applies the ledger's own rule (B3,
+ * jc_hp_gateledger_judge_list: one rule with the gate's ledger stage and
+ * the push's identity check) reading host.ledgerAddress / host.ledgerModels
+ * / host.ledgerAccept (the push's P88 fields; an absent address or models
+ * with the dial on is a refusal, exit 2, T2). The note (B5) goes out
+ * through jc_harness_notify_push with the fetch's config_path, ONCE PER
+ * NEW SET (the tick's idiom, src/harness/jc_hp_tick.c:362: a state file
+ * holds the set told last; the same set again sends nothing; a gone set
+ * clears it; a failed delivery is kept in a .pending file and retried the
+ * next fetch), its own state and pending files under the drive dir
+ * (design open 2: <D>, not <D>-host, beside harness.log). */
+
+#define MID_OFF 0
+#define MID_WARN 1
+#define MID_REFUSE 2
+
+static int
+mid_dial(const char *v)
+{
+    if (v == NULL || v[0] == '\0' || strcmp(v, "off") == 0) {
+        return MID_OFF;
+    }
+    if (strcmp(v, "warn") == 0) {
+        return MID_WARN;
+    }
+    if (strcmp(v, "refuse") == 0) {
+        return MID_REFUSE;
+    }
+    return -1;
+}
+
+/* The fetch's own config path, kept file-static for the note (B5):
+ * jc_harness_mirror_fetch_run sets it before any fetch, and the note goes
+ * out through jc_harness_notify_push WITH THE FETCH'S config_path (the
+ * note's inbox is <D>/inbox, <D> the fetch's config's dir). The git
+ * children this file runs read no config: they run in the mirror with the
+ * M2 set and the empty GIT_CONFIG files. */
+static const char *g_mid_config_path;
+
 /* The team-branches fetch: `git -C <mirror> fetch -q --no-tags <team clone>
  * "refs/heads/$BR/main:refs/heads/$BR/main" plus the work wildcard refspec
  * (refs/heads/$BR/work, star -> refs/heads/$BR/work, star). The SOURCE is
@@ -501,6 +554,12 @@ first_line(struct jc_sb *out, struct jc_arena *a)
  * script's container-served team stands. No `+` anywhere (a ref rewritten
  * in the team is not carried over -- cell W2), no --prune (a ref deleted
  * inside stays in the mirror -- cell W1).
+ *
+ * M1287: with the dial warn/refuse the main refspec is instead the FORCED
+ * quarantine one, `+refs/heads/$BR/main:refs/jichi/incoming/$BR/main`
+ * (B1: nothing moves main before the judge), in the SAME fetch -- the work
+ * refset keeps its no-`+` refspec, unchanged; with the dial off the
+ * command line is byte-for-byte today's (no quarantine ref).
  *
  * Measured on git 2.53 with -q (the spec's flag): a non-FF REJECTION exits
  * 1 with NO output (the `! [rejected] ... (non-fast-forward)` line is
@@ -514,7 +573,7 @@ first_line(struct jc_sb *out, struct jc_arena *a)
  * reported). */
 static int
 fetch_team_branches(const char *mirror, const char *team_path,
-                    const char *br,
+                    const char *br, int quarantine,
                     const char *e_global, const char *e_system,
                     struct jc_arena *a)
 {
@@ -539,8 +598,17 @@ fetch_team_branches(const char *mirror, const char *team_path,
     {
         char rs1[512];
         char rs2[512];
-        jc_snprintf(rs1, sizeof rs1,
-                    "refs/heads/%s/main:refs/heads/%s/main", br, br);
+        if (quarantine) {
+            /* M1287 B1: main is fetched FORCED into the quarantine ref, so
+             * nothing moves main before the judge; the work refset below
+             * keeps its no-`+` refspec, unchanged. */
+            jc_snprintf(rs1, sizeof rs1,
+                        "+refs/heads/%s/main:refs/jichi/incoming/%s/main",
+                        br, br);
+        } else {
+            jc_snprintf(rs1, sizeof rs1,
+                        "refs/heads/%s/main:refs/heads/%s/main", br, br);
+        }
         jc_snprintf(rs2, sizeof rs2,
                     "refs/heads/%s/work/*:refs/heads/%s/work/*", br, br);
         argv[n++] = (char *)rs1;
@@ -577,6 +645,588 @@ fetch_team_branches(const char *mirror, const char *team_path,
     refuse("the fetch of the team's branches failed (rc=%d): %s", rc, cut);
     jc_sb_free(&out);
     return 1;
+}
+
+/* M1287 B2: the ref's full id in `mirror`, 40 hex in `out`, and *have = 1
+ * when the ref resolved (`rev-parse -q --verify <ref>^{commit}`). Returns 1
+ * when git ran (the ref may or may not resolve), 0 when the read itself
+ * failed (the caller fails closed -- a held main is the safe side). */
+static int
+mid_ref_id(const char *mirror, const char *ref, char out[41], int *have,
+           const char *e_global, const char *e_system)
+{
+    const char *argv[5];
+    char spec[560];
+    struct jc_sb o;
+    int rc;
+
+    *have = 0;
+    if (jc_snprintf(spec, sizeof spec, "%s^{commit}", ref) >= (int)sizeof spec) {
+        return 0;
+    }
+    argv[0] = (char *)"rev-parse";
+    argv[1] = (char *)"-q";
+    argv[2] = (char *)"--verify";
+    argv[3] = spec;
+    argv[4] = NULL;
+    jc_sb_init(&o);
+    rc = git_m2(&o, mirror, e_global, e_system, argv, 4);
+    if (rc < 0) {
+        jc_sb_free(&o);
+        return 0;
+    }
+    if (rc == 0 && o.data != NULL && o.len >= 40 && o.len <= 41) {
+        memcpy(out, o.data, 40);
+        out[40] = '\0';
+        *have = 1;
+    }
+    jc_sb_free(&o);
+    return 1;
+}
+
+/* M1287 B2: is `anc` an ancestor of `desc` in `mirror` (`git merge-base
+ * --is-ancestor`)? *ok = 1 when it is, 0 when it is not. Returns 0 when the
+ * read itself failed (the caller fails closed -- a held main is the safe
+ * side; git's own rc for "not an ancestor" is 1, a run that errors is
+ * something else). */
+static int
+mid_is_ancestor(const char *mirror, const char *anc, const char *desc,
+                const char *e_global, const char *e_system, int *ok)
+{
+    const char *argv[4];
+    struct jc_sb out;
+    int rc;
+
+    *ok = 0;
+    argv[0] = (char *)"merge-base";
+    argv[1] = (char *)"--is-ancestor";
+    argv[2] = (char *)anc;
+    argv[3] = (char *)desc;
+    jc_sb_init(&out);
+    rc = git_m2(&out, mirror, e_global, e_system, argv, 4);
+    jc_sb_free(&out);
+    if (rc == 0 || rc == 1) {
+        *ok = (rc == 0);
+        return 1;
+    }
+    return 0;
+}
+
+/* M1287 B3: judge the set `tip ^main` in the mirror with the ledger's own
+ * rule (jc_hp_gateledger_judge_list, one rule with the gate's ledger stage
+ * and the push's identity check). `main` is NULL for the B6 case (the
+ * mirror has no main yet: no old tip, the set is the whole `tip`). The
+ * ledger's lines come back in `lines` (NUL-terminated, each the
+ * reference's bytes: the bad `%.8s <reasons>` and the accepted
+ * `%.8s accepted: ...`); the count of BAD (not accepted) commits in
+ * *n_bad, the full set count in *n_set -- the count is judge_list's own
+ * *n_bad, read, not re-derived (the push's id_judge idiom,
+ * src/harness/jc_harness_push.c: it zeroes *n_bad, calls judge_list,
+ * and READS *n_bad; judge_list already counts every bad commit, the DD6
+ * hard-continue included, so a re-count over the lines would print twice
+ * the truth). 0 = every commit was judged; 1 = a read failed (fail
+ * closed: what could not be judged is not taken, the caller holds). The accept list is the config's host.ledgerAccept,
+ * resolved against the config's dir when it is not absolute (design open
+ * 2: the host copies it into the drive's conf/, the container reads it
+ * read-only); an unreadable file is an EMPTY list (the loader's contract),
+ * a read that fails is a failure (fail closed). */
+static int
+mid_judge(const char *mirror, const char *tip, const char *main,
+          const struct jc_harness_config *cfg,
+          const char *e_global, const char *e_system, struct jc_arena *a,
+          char *lines, size_t lines_cap, int *n_bad, int *n_set)
+{
+    char accept_res[PATH_CAP];
+    const char *af = NULL;
+    struct jc_sb list;
+    struct jc_vec accept;
+    FILE *t;
+    char line[2048];
+    int n_commits = 0;
+    int rc;
+    size_t used = 0;
+
+    *n_bad = 0;
+    *n_set = 0;
+    lines[0] = '\0';
+    /* Two SEPARATE rev arguments: `tip` and `^main` (a revision string
+     * cannot carry a space, so the `^` is its own argument, the push's
+     * id_list shape). */
+    {
+        char neg[96];
+        const char *argv[4];
+        if (main != NULL &&
+            jc_snprintf(neg, sizeof neg, "^%s", main) >= (int)sizeof neg) {
+            return 1;
+        }
+        jc_sb_init(&list);
+        argv[0] = (char *)"rev-list";
+        argv[1] = (char *)tip;
+        argv[2] = (main != NULL) ? neg : NULL;
+        argv[3] = NULL;
+        rc = git_m2(&list, mirror, e_global, e_system, argv,
+                    (main != NULL) ? 3 : 2);
+        if (rc != 0) {
+            jc_sb_free(&list);
+            return 1;   /* a read failed: fail closed */
+        }
+    }
+    if (cfg->host_ledger_accept != NULL &&
+        cfg->host_ledger_accept[0] != '\0') {
+        if (cfg->host_ledger_accept[0] == '/') {
+            af = cfg->host_ledger_accept;
+        } else if (jc_snprintf(accept_res, sizeof accept_res, "%s/%s",
+                                cfg->dir, cfg->host_ledger_accept)
+                       >= (int)sizeof accept_res) {
+            jc_sb_free(&list);
+            return 1;   /* the path does not fit: a read that failed */
+        } else {
+            af = accept_res;
+        }
+    }
+    if (jc_hp_gateledger_load_accept(af, a, &accept) != 0) {
+        jc_sb_free(&list);
+        return 1;   /* -1 = out of memory only: fail closed */
+    }
+    t = tmpfile();
+    if (t == NULL) {
+        jc_vec_free(&accept);
+        jc_sb_free(&list);
+        return 1;
+    }
+    rc = jc_hp_gateledger_judge_list(mirror, (const char *)list.data,
+                                     (size_t)list.len,
+                                     cfg->host_ledger_address,
+                                     cfg->host_ledger_models, &accept, a, t,
+                                     &n_commits, n_bad);
+    jc_vec_free(&accept);
+    jc_sb_free(&list);
+    if (rc != 0) {
+        fclose(t);
+        return 1;   /* a read failed: what is behind it was not judged */
+    }
+    rewind(t);
+    while (fgets(line, sizeof line, t) != NULL) {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) {
+            line[--ll] = '\0';
+        }
+        if (ll == 0) {
+            continue;
+        }
+        /* The lines are kept as the ledger printed them (the accepted
+         * lines included: the note names the set, and the fetch's own
+         * per-commit lines skip them there). The bad count is judge_list's
+         * own *n_bad (read, above -- NOT re-derived here: judge_list
+         * already counted it, a second count would print twice the
+         * truth). */
+        if (used + ll + 1 < lines_cap) {
+            memcpy(lines + used, line, ll);
+            lines[used + ll] = '\n';
+            used += ll + 1;
+            lines[used] = '\0';
+        }
+    }
+    fclose(t);
+    *n_set = n_commits;
+    return 0;
+}
+
+/* M1287 B4's move: `git update-ref refs/heads/$BR/main <tip> <old>`, a
+ * compare-and-swap (old = the current main, or the all-zeros when the
+ * mirror has no main yet -- the B6 first-fetch arm, no judgement). A CAS
+ * failure is REPORTED and is exit 1: main moved between the fetch and the
+ * move, and the second fetch's work must not be silently dropped. 0 =
+ * moved (or the read failed, reported). */
+static int
+mid_move(const char *mirror, const char *br, const char *tip,
+         const char *old, const char *e_global, const char *e_system)
+{
+    static const char zeros[41] =
+        "0000000000000000000000000000000000000000";
+    const char *argv[4];
+    char mref[512];
+    struct jc_sb out;
+    char cut[224];
+    int rc;
+
+    if (jc_snprintf(mref, sizeof mref, "refs/heads/%s/main", br)
+        >= (int)sizeof mref) {
+        refuse("the branch prefix is too long to name the mirror's main; "
+               "the move is refused (fail-closed)");
+        return 1;
+    }
+    /* git update-ref <ref> <newvalue> <oldvalue>: a compare-and-swap. */
+    argv[0] = (char *)"update-ref";
+    argv[1] = mref;
+    argv[2] = (char *)tip;
+    argv[3] = (char *)((old != NULL) ? old : zeros);
+    jc_sb_init(&out);
+    rc = git_m2(&out, mirror, e_global, e_system, argv, 4);
+    if (rc != 0) {
+        cut_copy(cut, sizeof cut, out.data);
+        refuse("the mirror's main could not be moved (`git update-ref` "
+               "rc=%d): %s -- a compare-and-swap failure means main moved "
+               "between the fetch and the move; nothing was silently "
+               "dropped, re-run the fetch", rc, cut);
+        jc_sb_free(&out);
+        return 1;
+    }
+    jc_sb_free(&out);
+    return 0;
+}
+
+/* M1287 B5: the note to the lead, ONCE PER NEW SET, as the push's
+ * tick_identity_send does (src/harness/jc_hp_tick.c:362): a state file
+ * (<dir>/mirror-identity.state) holds the set told last (keyed on the
+ * incoming TIP's full id, the set the hold/warning is about); the same set
+ * again sends nothing (the commits are still there because nobody has
+ * repaired them, and a note every fetch would bury the inbox); a set that
+ * is gone (no bad set this fetch) clears the file (so the same fault later
+ * is told again); a failed delivery is KEPT in <dir>/mirror-identity
+ * .pending and retried on the next fetch. The delivery goes out through
+ * jc_harness_notify_push WITH THE FETCH'S config_path (g_mid_config_path).
+ * `hold` names the hold (refuse: the set is HELD, main did not move); warn
+ * marks the note a warning (the set was taken, main moved). `lines` is the
+ * ledger's lines for the set; `first8` the note's name (the first named
+ * commit's %.8s, or the tip's short). 0 = nothing owed this fetch (no new
+ * set, or the note delivered), 1 = the note could not be delivered (kept
+ * in the .pending file for the next fetch). */
+static int
+mid_note(const char *dir, const char *br, const char *set,
+         const char *first8, const char *lines, int hold,
+         struct jc_arena *a)
+{
+    char sp[PATH_CAP];
+    char pp[PATH_CAP];
+    char old[128];
+    FILE *f;
+    char text[16384];
+    size_t used;
+    int nrc;
+
+    if (jc_snprintf(sp, sizeof sp, "%s/mirror-identity.state", dir)
+        >= (int)sizeof sp ||
+        jc_snprintf(pp, sizeof pp, "%s/mirror-identity.pending", dir)
+        >= (int)sizeof pp) {
+        return 0;   /* the paths do not fit: say nothing (the hold is
+                     * already named on the fetch's output); the next
+                     * fetch tries again */
+    }
+    /* A note an earlier fetch could not deliver goes first (the tick's
+     * idiom): if it still cannot be delivered, this fetch sends nothing
+     * else -- one kept note at a time, and the fetch's own lines are on
+     * the harness log meanwhile. */
+    f = fopen(pp, "rb");
+    if (f != NULL) {
+        static char pend[17408];
+        char *l2;
+        char *l3;
+        size_t n;
+
+        n = fread(pend, 1, sizeof pend - 1, f);
+        pend[n] = '\0';
+        fclose(f);
+        l2 = strchr(pend, '\n');
+        l3 = (l2 != NULL) ? strchr(l2 + 1, '\n') : NULL;
+        if (l2 == NULL || l3 == NULL) {
+            remove(pp);   /* not a kept note: nothing to send */
+        } else {
+            /* The kept note is `first8\nset\ntext` (the write below):
+             * pend (the first line) is the note's name, l2 + 1 the SET
+             * (the state's key), l3 + 1 the note's TEXT -- the tick's
+             * idiom (tick_identity_send: config, sha8, set, text). */
+            *l2 = '\0';
+            *l3 = '\0';
+            nrc = jc_harness_notify_push(g_mid_config_path, pend, l3 + 1, a);
+            if (nrc != 0) {
+                say("the note to the lead could not be re-delivered "
+                    "(notify rc=%d); it is kept and tried again on the "
+                    "next fetch", nrc);
+                return 1;
+            }
+            remove(pp);
+            f = fopen(sp, "wb");
+            if (f != NULL) {
+                fputs(l2 + 1, f);
+                fputc('\n', f);
+                fclose(f);
+            }
+        }
+    }
+    old[0] = '\0';
+    f = fopen(sp, "rb");
+    if (f != NULL) {
+        size_t n;
+
+        n = fread(old, 1, sizeof old - 1, f);
+        old[n] = '\0';
+        fclose(f);
+        while (n > 0 && (old[n - 1] == '\n' || old[n - 1] == '\r')) {
+            old[--n] = '\0';
+        }
+    }
+    if (strcmp(old, set) == 0) {
+        return 0;   /* told already: the same set again sends nothing */
+    }
+    /* Assemble the note's text: the hold names the hold; warn marks it a
+     * warning. The commits, each with the ledger's reasons. The repair,
+     * named (B4: rebase --exec in the team clone, safe because nothing has
+     * left it). */
+    used = (size_t)jc_snprintf(text, sizeof text,
+        hold
+            ? "MIRROR FETCH HELD BACK: %s/main was NOT taken into the "
+              "mirror: commit(s) the team's fetch would add do not carry "
+              "the operator's identity or the three trailers. %s/main "
+              "stays on the host (the team clone) until they are "
+              "repaired.\n\n"
+            : "WARNING (the commits WERE taken): commit(s) the team's "
+              "fetch added to %s/main do not carry the operator's "
+              "identity or the three trailers. %s/main moved, and the "
+              "gate's ledger will refuse them when they reach the "
+              "remote.\n\n",
+        br, br);
+    if (used >= sizeof text) {
+        used = sizeof text - 1;
+    }
+    if (used + strlen(lines) + 160 < sizeof text) {
+        jc_snprintf(text + used, sizeof text - used,
+                    "The commits, each with the ledger's reasons:\n%s\n"
+                    "What to do. A commit that has NOT left the team "
+                    "clone can still be changed: in the team clone, "
+                    "git rebase --exec 'git commit --amend --no-edit "
+                    "--trailer \"<Key>: <value>\"' (rebase --exec in the "
+                    "team clone, safe because nothing has left it). The "
+                    "next fetch judges the commits again, and this note "
+                    "is not repeated for the same set.",
+                    lines);
+    }
+    nrc = jc_harness_notify_push(g_mid_config_path, first8, text, a);
+    if (nrc != 0) {
+        say("the note to the lead could not be delivered (notify rc=%d); "
+            "it is kept and tried again on the next fetch", nrc);
+        f = fopen(pp, "wb");
+        if (f != NULL) {
+            fputs(first8, f);
+            fputc('\n', f);
+            fputs(set, f);
+            fputc('\n', f);
+            fputs(text, f);
+            fclose(f);
+        }
+        return 1;
+    }
+    f = fopen(sp, "wb");
+    if (f != NULL) {
+        fputs(set, f);
+        fputc('\n', f);
+        fclose(f);
+    }
+    return 0;
+}
+
+/* M1287 B5: the tick's "a gone set clears the file" arm. A clean fetch (no
+ * bad set: n_bad == 0) or a no-op fetch forgets the set told last, so the
+ * SAME fault later is told again. */
+static void
+mid_state_clear(const char *dir)
+{
+    char sp[PATH_CAP];
+    if (jc_snprintf(sp, sizeof sp, "%s/mirror-identity.state", dir)
+        < (int)sizeof sp) {
+        remove(sp);
+    }
+}
+
+/* M1287 B1: the quarantine ref is a TRANSIENT staging ref for the forced
+ * fetch; main is the durable home. Once the judgement and the (refused or
+ * made) move are done, the quarantine ref is deleted so the mirror holds no
+ * staging ref -- a bad commit that was refused is not left anywhere in the
+ * mirror. A failed deletion is not reported (it is inert: the next fetch
+ * overwrites it). */
+static void
+mid_quarantine_clear(const char *mirror, const char *br,
+                     const char *e_global, const char *e_system)
+{
+    const char *argv[4];
+    char qref[512];
+    struct jc_sb out;
+    if (jc_snprintf(qref, sizeof qref,
+                    "refs/jichi/incoming/%s/main", br)
+        >= (int)sizeof qref) {
+        return;
+    }
+    argv[0] = (char *)"update-ref";
+    argv[1] = (char *)"-d";
+    argv[2] = qref;
+    argv[3] = NULL;
+    jc_sb_init(&out);
+    (void)git_m2(&out, mirror, e_global, e_system, argv, 3);
+    jc_sb_free(&out);
+}
+
+/* M1287 B2+B3+B4+B5: the fetch's identity check, run after the quarantine
+ * fetch (B1) with the dial warn or refuse. Returns the fetch's exit code:
+ * 0 = the set was taken (warn) or there was no set to judge (a clean or
+ * empty set); 1 = main was HELD (refuse, or a failed read: fail closed) or
+ * the move's CAS failed. The refuse prints one line per bad commit and a
+ * summary line naming the repair; the warn prints the same lines marked as
+ * a warning. A first fetch (the mirror has no main yet, B6) moves main
+ * unconditionally, no judgement. */
+static int
+mid_fetch(const char *mirror, const char *br, const char *cfgdir,
+          const struct jc_harness_config *cfg, int dial,
+          const char *e_global, const char *e_system, struct jc_arena *a)
+{
+    char qref[512];
+    char mref[512];
+    char tip[41];
+    char old[41];
+    char first8[16];
+    char lines[8192];
+    int have_q = 0;
+    int have_m = 0;
+    int is_anc = 0;
+    int n_bad = 0;
+    int n_set = 0;
+    int i;
+
+    if (jc_snprintf(qref, sizeof qref,
+                    "refs/jichi/incoming/%s/main", br)
+        >= (int)sizeof qref ||
+        jc_snprintf(mref, sizeof mref, "refs/heads/%s/main", br)
+        >= (int)sizeof mref) {
+        refuse("the branch prefix is too long to name the quarantine ref; "
+               "the fetch is refused (fail-closed)");
+        return 1;
+    }
+    /* B2: is there an incoming set at all? */
+    if (!mid_ref_id(mirror, qref, tip, &have_q, e_global, e_system)) {
+        refuse("the fetch could not read the quarantine ref %s; main is "
+               "left alone (fail-closed)", qref);
+        return 1;
+    }
+    if (!have_q) {
+        mid_state_clear(cfgdir);   /* the set is gone: forget the state */
+        return 0;   /* the team has no $BR/main: nothing was fetched,
+                     * nothing to judge or move */
+    }
+    if (!mid_ref_id(mirror, mref, old, &have_m, e_global, e_system)) {
+        refuse("the fetch could not read the mirror's %s; main is left "
+               "alone (fail-closed)", mref);
+        return 1;
+    }
+    if (have_m) {
+        /* B2: fast-forward test. The incoming tip is not a descendant of
+         * the mirror's main -> today's non-fast-forward: print today's
+         * line byte for byte, leave main, judge nothing. */
+        if (!mid_is_ancestor(mirror, old, tip, e_global, e_system,
+                             &is_anc)) {
+            refuse("the fetch could not test whether the incoming %s/main "
+                   "descends from the mirror's (git merge-base failed); "
+                   "main is left alone (fail-closed)", br);
+            return 1;
+        }
+        if (!is_anc) {
+            say("the fetch of the team's branches: a ref was not carried "
+                "over (non-fast-forward, refused -- the refset has no "
+                "`+`)");
+            /* The quarantine ref (the rejected incoming) is a staging
+             * artifact: delete it so the mirror holds no rejected tip
+             * (the next forced fetch would overwrite it regardless). */
+            mid_quarantine_clear(mirror, br, e_global, e_system);
+            return 0;
+        }
+    }
+    /* B6: no mirror main yet (the first fetch): no judgement; the incoming
+     * ref moves main unconditionally (update-ref old = the all-zeros CAS). */
+    if (!have_m) {
+        int mrc = mid_move(mirror, br, tip, NULL, e_global, e_system);
+        mid_quarantine_clear(mirror, br, e_global, e_system);
+        return mrc;
+    }
+    /* B3: judge `tip ^old` (the set the fetch would add onto main). */
+    if (mid_judge(mirror, tip, old, cfg, e_global, e_system, a, lines,
+                  sizeof lines, &n_bad, &n_set) != 0) {
+        /* A read failed: fail closed. The quarantine ref (the staged
+         * commits) is removed: it is a staging artifact, and main never
+         * took it. */
+        mid_quarantine_clear(mirror, br, e_global, e_system);
+        refuse("the identity check could not judge the commits the fetch "
+               "would add to %s/main (a read failed); main is left alone "
+               "(fail-closed)", br);
+        return 1;
+    }
+    if (n_bad == 0) {
+        /* A clean set: main moves (warn and refuse both take it), no
+         * warning lines. The set is gone: forget the state, so the same
+         * fault later is told again (the tick's idiom). The quarantine
+         * ref is removed (main is the durable home). */
+        mid_state_clear(cfgdir);
+        mid_quarantine_clear(mirror, br, e_global, e_system);
+        return mid_move(mirror, br, tip, old, e_global, e_system);
+    }
+    /* B4: the set is not clean. One line per bad commit, then the summary
+     * line (refuse names the hold, warn marks it a warning). */
+    for (i = 0; lines[i] != '\0'; i++) {
+        if (lines[i] == '\n') {
+            char line[8192];
+            size_t ll = (size_t)i;
+            if (ll >= sizeof line) {
+                ll = sizeof line - 1;
+            }
+            memcpy(line, lines, ll);
+            line[ll] = '\0';
+            /* An accepted line is not a bad commit: the summary counts
+             * only the bad ones, and the accepted set does not name a
+             * commit to hold. */
+            if (ll >= 9 && line[8] == ' ' &&
+                strncmp(line + 9, "accepted:", 9) == 0) {
+                continue;
+            }
+            if (dial == MID_REFUSE) {
+                say("identity: held %.*s %s", MID_SHA8(line), line, line + 8);
+            } else {
+                say("identity: WARNING (main moved) %.*s %s", MID_SHA8(line),
+                    line, line + 8);
+            }
+        }
+    }
+    /* first8: the first named commit's %.8s (the note's name), or the
+     * tip's short when the lines hold none (defensive). */
+    if (lines[0] != '\0' && strlen(lines) >= 8) {
+        memcpy(first8, lines, 8);
+        first8[8] = '\0';
+    } else {
+        memcpy(first8, tip, 8);
+        first8[8] = '\0';
+    }
+    if (dial == MID_REFUSE) {
+        say("identity: HELD -- %d commit(s) on the team's %s/main do not "
+            "carry the identity or the three trailers; the mirror's "
+            "%s/main was NOT moved. Repair: git rebase --exec in the team "
+            "clone (safe, nothing has left it).", n_bad, br, br);
+    } else {
+        say("identity: WARNING -- %d commit(s) on the team's %s/main do "
+            "not carry the identity or the three trailers; the mirror's "
+            "%s/main MOVED. The gate's ledger will refuse them at the "
+            "push.", n_bad, br, br);
+    }
+    if (dial == MID_REFUSE) {
+        /* B4 refuse: do NOT move main. B5: the note (the set is held).
+         * The quarantine ref (the held commits) is deleted: a refused
+         * commit is not left anywhere in the mirror. */
+        mid_note(cfgdir, br, tip, first8, lines, 1, a);
+        mid_quarantine_clear(mirror, br, e_global, e_system);
+        return 1;
+    }
+    /* B4 warn: move main. B5: the note (the set was taken). */
+    if (mid_move(mirror, br, tip, old, e_global, e_system) != 0) {
+        return 1;
+    }
+    mid_note(cfgdir, br, tip, first8, lines, 0, a);
+    mid_quarantine_clear(mirror, br, e_global, e_system);
+    return 0;
 }
 
 /* The kept-attempt fetch for one checkpoint store: `git -C <mirror> fetch
@@ -770,6 +1420,7 @@ jc_harness_mirror_fetch_run(const char *config_path,
     char *e_system;
     char team[PATH_CAP];
     char checkpoints[PATH_CAP];
+    int dial;
     int rc;
 
     if (mirror == NULL || mirror[0] == '\0') {
@@ -781,6 +1432,41 @@ jc_harness_mirror_fetch_run(const char *config_path,
     if (rc != 0) {
         return rc;
     }
+    /* M1287: the dial. A word the fetch does not know is a refusal BEFORE
+     * anything runs (exit 2, no fetch), the push's dials' idiom: a
+     * misspelt "refuse" is never read as off. With the dial on, the judge
+     * needs the ledger's inputs, as the push's identity check does (T2):
+     * an absent address or models is a refusal (exit 2, no fetch). With
+     * the dial off (the default; absent or "off") nothing below differs
+     * from today: the fetch's command line is byte-for-byte today's. */
+    dial = mid_dial(cfg.host_mirror_identity);
+    if (dial < 0) {
+        refuse("the config's host.mirrorIdentity takes off, warn or "
+               "refuse; \"%s\" is none of them (a word that is not known "
+               "is never read as off); no fetch is run",
+               cfg.host_mirror_identity);
+        return 2;
+    }
+    if (dial != MID_OFF) {
+        if (cfg.host_ledger_address == NULL ||
+            cfg.host_ledger_address[0] == '\0') {
+            refuse("the identity check is on (host.mirrorIdentity) and the "
+                   "config has no host.ledgerAddress, the address every "
+                   "commit must carry; no fetch is run");
+            return 2;
+        }
+        if (cfg.host_ledger_models == NULL ||
+            cfg.host_ledger_models[0] == '\0') {
+            refuse("the identity check is on (host.mirrorIdentity) and the "
+                   "config has no host.ledgerModels, the list of model-id "
+                   "prefixes a commit's Jichi-Model may begin with "
+                   "(for example [\"jlu/\"]); no fetch is run");
+            return 2;
+        }
+    }
+    /* The note (B5) goes out through jc_harness_notify_push with THIS
+     * fetch's config_path; the file-static the note helper reads. */
+    g_mid_config_path = config_path;
     if (!jc_is_dir(mirror)) {
         refuse("the mirror directory does not exist or is not a directory: "
                "%s", mirror);
@@ -834,9 +1520,17 @@ jc_harness_mirror_fetch_run(const char *config_path,
     }
     /* The team-branches fetch (exit 1 on a transport failure, exit 0 on a
      * tolerated non-FF). The precheck (exit 2, no fetch) already ran above;
-     * this rc is remembered and returned at the END, after the kept loop. */
+     * this rc is remembered and returned at the END, after the kept loop.
+     * M1287: with the dial on, main is fetched FORCED into the quarantine
+     * ref (B1) and the identity check runs after it (B2-B5); with it off
+     * the call is today's fetch, byte for byte. */
     rc = fetch_team_branches(mirror, team,
-                             cfg.drive_branch_prefix, e_global, e_system, a);
+                             cfg.drive_branch_prefix,
+                             (dial != MID_OFF), e_global, e_system, a);
+    if (rc == 0 && dial != MID_OFF) {
+        rc = mid_fetch(mirror, cfg.drive_branch_prefix, cfg.dir, &cfg, dial,
+                       e_global, e_system, a);
+    }
     /* The kept-attempt loop (report lines, not fatal). ALWAYS runs, even when
      * the team fetch failed at the transport (rc==1): that is the script's
      * order, and the port keeps it. */

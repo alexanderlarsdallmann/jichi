@@ -216,6 +216,31 @@ struct jc_harness_config {
     char *host_repin_run;         /* host.repinRun (M1159; optional; the re-pin step) --
                                     absent = the NOT re-pinned half */
     char *host_ledger_accept;     /* host.ledgerAccept (optional; absent = no accept list) */
+    /* host.ledgerModels (P90): the model-id prefixes a commit's Jichi-Model
+     * may begin with, one per line here (the config's array, joined; a lone
+     * string is one prefix). NULL when absent. The ledger stage and the
+     * push's identity check REFUSE to run without it (exit 2): which models
+     * a commit may come from is the host's decision, and no vendor's name is
+     * in the code. The entry "*" allows any id, and says so in the config. */
+    char *host_ledger_models;
+    /* The push's identity check (P88): the ledger's rule applied to the
+     * commits a push adds, BEFORE the push. Two dials, each "off", "warn" or
+     * "refuse"; absent = off. The loader keeps the word as written: the push
+     * refuses a word it does not know (exit 2), so that a misspelt "refuse"
+     * is never read as off. The address is host.ledgerAddress. */
+    char *host_push_identity;      /* host.pushIdentity: <prefix>/main */
+    char *host_push_identity_work; /* host.pushIdentityWork: the work refset
+                                    * (and the kept refs with pushKept) */
+    /* The mirror-fetch identity check (M1287): the ledger's rule applied to
+     * the commits the team->mirror fetch would take onto main, BEFORE it
+     * does. "off" (absent = off, today's behaviour byte for byte), "warn"
+     * (main moves, the bad commits are named as a warning) or "refuse"
+     * (main is HELD, the bad commits named, a note goes to the lead). The
+     * loader keeps the word as written: the fetch refuses a word it does not
+     * know (exit 2), as the push's dials do. The address is
+     * host.ledgerAddress, the models host.ledgerModels, the accept list
+     * host.ledgerAccept (the push's P88 fields, read the same way). */
+    char *host_mirror_identity;    /* host.mirrorIdentity: off / warn / refuse */
     /* The sweep stage's shimmable surfaces (M1154 T5, wave 2): all optional,
      * opt_str as-is, NULL when absent -- the other host fields' idiom. The
      * loader does NOT refuse them: the command decides (an absent host.bin
@@ -250,6 +275,17 @@ struct jc_harness_config {
      * which win over these config values. */
     char *host_redfirst_run;      /* host.redfirstRun (optional; absent = the reference's driver form) */
     char *host_redfirst_unit_run; /* host.redfirstUnitRun (optional; absent = make -j8 WERROR=1 test) */
+
+    /* The reviewer's shimmable surfaces (M1232, H14, wave 1): all optional,
+     * opt_str as-is, NULL when absent -- the other host fields' idiom. The
+     * loader does NOT refuse them: the command decides (an absent host.reviewJichi
+     * means the reference's own form: the real jichi binary; an absent host.reviewModel
+     * means qwen27b, the 2026-11-05 measurement; an absent host.reviewRun means
+     * the step is skipped with the named reason). The driver's flags win over
+     * these config values. */
+    char *host_review_jichi;      /* host.reviewJichi (optional; absent = the real jichi binary) */
+    char *host_review_model;      /* host.reviewModel (optional; absent = qwen27b) */
+    char *host_review_run;        /* host.reviewRun (optional; absent = step skipped, named reason) */
 
     /* The re-pin's shimmable surfaces (M1203, H11, wave 2): all optional,
      * opt_str as-is, NULL when absent -- the M1147 redfirst idiom. The

@@ -283,6 +283,14 @@ static const char *refusal_shell_msg = "[command runs no shell: the project is n
 /* Refusal message for untrusted project outside-root file reads. */
 static const char *refusal_file_msg = "[file outside the workspace: not read (the project is not trusted)]";
 
+/* M1260: the M994 branch folded four different @path failures into the single
+ * "outside the workspace" refusal, so a MISSING file and a DIRECTORY both read
+ * as "outside" -- false, since both sit inside the root. These two say what
+ * actually happened. They are plain bracketed phrases (not a [tag]) so the
+ * notice_tags registry is untouched, matching refusal_file_msg's shape. */
+static const char *refusal_missing_msg = "[file not found in the workspace: not read (the project is not trusted)]";
+static const char *refusal_notregular_msg = "[not a regular file: not read (the project is not trusted)]";
+
 /* Append the shell refusal. */
 static void append_shell_refusal(struct jc_sb *sb)
 {
@@ -295,9 +303,28 @@ static void append_file_refusal(struct jc_sb *sb)
     jc_sb_append(sb, refusal_file_msg);
 }
 
-jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
-                            const char *cwd, struct jc_arena *a, int project_trusted,
-                            const char *wsroot, char **out)
+/* Append the "file not found" refusal (M1260). */
+static void append_file_missing(struct jc_sb *sb)
+{
+    jc_sb_append(sb, refusal_missing_msg);
+}
+
+/* Append the "not a regular file" refusal (M1260). */
+static void append_file_notregular(struct jc_sb *sb)
+{
+    jc_sb_append(sb, refusal_notregular_msg);
+}
+
+/* The shared expansion engine. `shell_refused` (may be NULL) receives the count
+ * of `!`-lines that were refused because the project is untrusted (M1260) so a
+ * caller can tell the operator how many were suppressed before the model runs.
+ * The public jc_command_expand / jc_command_expand_count are thin wrappers. */
+static jc_status command_expand_impl(const struct jc_command *c,
+                                     const char *args_raw,
+                                     const char *cwd, struct jc_arena *a,
+                                     int project_trusted,
+                                     const char *wsroot, char **out,
+                                     int *shell_refused)
 {
     struct jc_sb sb;
     struct jc_vec tokens;
@@ -328,6 +355,11 @@ jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
             /* M994: for untrusted project commands, refuse shell expansion */
             if (is_project_cmd && !project_trusted) {
                 append_shell_refusal(&sb);
+                /* M1260: count the refused line so the operator is told how
+                 * many shell lines were suppressed (before the model runs). */
+                if (shell_refused != NULL) {
+                    (*shell_refused)++;
+                }
                 /* skip to the closing backtick if present */
                 end = strchr(p + 2, '`');
                 if (end != NULL) {
@@ -371,16 +403,31 @@ jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
                         }
                     }
 
-                    /* Resolve to canonical form */
-                    if (jc_path_resolve(full, resolved, sizeof(resolved)) != JC_OK) {
-                        append_file_refusal(&sb);
-                    } else if (lstat(resolved, &st) != 0) {
+                    /* M1260: lstat the UN-canonicalised full path first.
+                     * jc_path_resolve (realpath) canonicalises an EXISTING
+                     * path, so a missing one failed to resolve and M994's
+                     * four-way branch reported it as "outside the workspace"
+                     * -- false for a file that sits inside the root and
+                     * simply does not exist yet (a fresh project's
+                     * @.jichi/memory.md). The read never happens in any of
+                     * these arms; only the refusal text is chosen. */
+                    if (lstat(full, &st) != 0) {
+                        /* Does not exist. Under the root => "not found";
+                         * outside it, "outside" remains the truer refusal. */
+                        if (jc_path_under_root(wsroot ? wsroot : cwd, full)) {
+                            append_file_missing(&sb);
+                        } else {
+                            append_file_refusal(&sb);
+                        }
+                    } else if (jc_path_resolve(full, resolved,
+                                               sizeof(resolved)) != JC_OK) {
                         append_file_refusal(&sb);
                     } else if (!S_ISREG(st.st_mode)) {
-                        /* Non-regular file (symlink, directory, device, etc.) */
-                        append_file_refusal(&sb);
-                    } else if (!jc_path_under_root(wsroot ? wsroot : cwd, resolved)) {
-                        /* Not under workspace root */
+                        /* Exists but is a directory, symlink, device, ... */
+                        append_file_notregular(&sb);
+                    } else if (!jc_path_under_root(wsroot ? wsroot : cwd,
+                                                   resolved)) {
+                        /* Resolved outside the workspace root (M994). */
                         append_file_refusal(&sb);
                     } else {
                         /* Safe: under root and regular */
@@ -405,4 +452,26 @@ jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
     *out = jc_arena_strdup(a, sb.data != NULL ? sb.data : "");
     jc_sb_free(&sb);
     return JC_OK;
+}
+
+jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
+                            const char *cwd, struct jc_arena *a, int project_trusted,
+                            const char *wsroot, char **out)
+{
+    return command_expand_impl(c, args_raw, cwd, a, project_trusted,
+                               wsroot, out, NULL);
+}
+
+jc_status jc_command_expand_count(const struct jc_command *c,
+                                  const char *args_raw,
+                                  const char *cwd, struct jc_arena *a,
+                                  int project_trusted,
+                                  const char *wsroot, char **out,
+                                  int *shell_refused)
+{
+    if (shell_refused != NULL) {
+        *shell_refused = 0;
+    }
+    return command_expand_impl(c, args_raw, cwd, a, project_trusted,
+                               wsroot, out, shell_refused);
 }

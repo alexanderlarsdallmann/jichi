@@ -11,7 +11,7 @@ id:
 
 ```jsonc
 { "models": [
-    { "name": "claude", "provider": "anthropic", "model": "claude-...",
+    { "name": "claude", "provider": "anthropic", "apiBase": "https://your-gateway.example", "model": "claude-...",
       "vision": true }
 ] }
 ```

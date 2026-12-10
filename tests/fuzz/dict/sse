@@ -1,0 +1,10 @@
+# words of the format the sse target parses, one per line
+data:\x20
+event:\x20
+id:\x20
+retry:\x20
+:\x20
+\n\n
+\r\n
+[DONE]
+data:

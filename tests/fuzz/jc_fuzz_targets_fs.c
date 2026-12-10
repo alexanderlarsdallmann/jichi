@@ -49,7 +49,7 @@ static int fits(int n, size_t cap)
  */
 static char g_root[JC_PATH_MAX];
 static char g_outside[JC_PATH_MAX];
-static int  g_ready;       /* 1 = usable, -1 = setup failed (skip quietly) */
+static int  g_ready;       /* 1 = usable, -1 = setup failed (skip, and say so once) */
 
 static void fence_setup(void)
 {
@@ -137,7 +137,16 @@ void jc_fuzz_pathfence(const unsigned char *data, size_t len)
     char resolved[JC_PATH_MAX];
     char normalized[JC_PATH_MAX];
 
-    if (g_ready == 0) fence_setup();
+    if (g_ready == 0) {
+        fence_setup();
+        if (g_ready != 1) {
+            /* Skipped, and SAID: a fixture that cannot be built (no symlinks,
+             * no writable /tmp) leaves this target running nothing, and the
+             * runner would still print "ok" for it (2026-11-28). */
+            fprintf(stderr, "fuzz: prop_pathfence: the fixture under /tmp could "
+                    "not be built -- this target runs NOTHING here\n");
+        }
+    }
     if (g_ready != 1) return;
 
     s = jc_fuzz_dup0(data, len);

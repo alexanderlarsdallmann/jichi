@@ -1,0 +1,4 @@
+tools:
+  - name: a
+    readonly: true
+  - name: b

@@ -194,9 +194,10 @@ trailing content, M1078) is considered.
 replace. Outside it, `src/setup/jc_setup.c:strip_named_member` repoints the
 tail when it removes the last member;
 `src/provider/jc_provider_openai.c:oa_build_request` prepends, which leaves the
-tail alone; `src/config/jc_config_trust.c:detach` unlinks a member and does not
-touch `tail`. The test's third leg copies that `detach` on a *middle* element,
-"the common case". Try it, step 3, detaches the last one.
+tail alone; `src/config/jc_config_trust.c:detach` unlinks a member and, since
+2026-12-04, moves `tail` back when that member was the last. Until then it did
+not touch `tail`. The test's third leg copies that older `detach` on a *middle*
+element, "the common case". Try it, step 3, detaches the last one the old way.
 
 ## Replacing a member, and who owns what
 
@@ -207,30 +208,32 @@ marker "has a block to ride on" (the call is in
 `src/provider/jc_provider_anthropic.c:cache_control_last_block`).
 
 ```c src/json/cJSON.c:cJSON_ReplaceItemInObject
-    while (child != NULL) {
+    for (child = object->child; child != NULL; child = child->next) {
         if (child->string != NULL && strcmp(child->string, string) == 0) {
-            /* newitem inherits the member key from the old item. */
-            if (newitem->string != NULL) {
-                free(newitem->string);
-            }
-            newitem->string = child->string;
-            child->string = NULL;
-...
-            child->next = NULL;
-            child->prev = NULL;
-            cJSON_Delete(child);
-            return 1;
+            match = child;   /* remember, do not stop at the first */
         }
-        child = child->next;
     }
-    return 0;
+    if (match == NULL) {
+        return 0;
+    }
+    /* newitem inherits the member key from the old item. */
+    if (newitem->string != NULL) {
+        free(newitem->string);
+    }
+    newitem->string = match->string;
+    match->string = NULL;
+...
+    match->next = NULL;
+    match->prev = NULL;
+    cJSON_Delete(match);
+    return 1;
 ```
 
 Three ownership moves:
 
-1. **The key moves; it is not copied.** `newitem->string = child->string;
-   child->string = NULL;` hands the malloc'd key over. The NULL is what keeps
-   `cJSON_Delete(child)` from freeing a key `newitem` now uses.
+1. **The key moves; it is not copied.** `newitem->string = match->string;
+   match->string = NULL;` hands the malloc'd key over. The NULL is what keeps
+   `cJSON_Delete(match)` from freeing a key `newitem` now uses.
 2. **The old item is cut loose before it is freed.** Its `next` and `prev`
    become NULL first, because `cJSON_Delete` follows `next`. The elided lines
    relink the neighbours and, if the old item was the tail, point `tail` at
@@ -240,11 +243,13 @@ Three ownership moves:
    `src/config/jc_configedit.c:jc_configedit_set_bool` looks the key up first
    and adds it when it is missing.
 
-And one thing to notice: the loop stops at the **first** member with the key,
-while since M1113 a read returns the **last**. On an object that holds a key
-twice (a parsed object can, since the parser keeps every member, and so can a built one, since
-`cJSON_AddItemToObject` does not look for the key), the replace changes a member no read
-returns. Try it, step 3, measures it.
+And one thing to notice: the loop does not stop at the first member with the
+key. It remembers every match and so ends with the **last**, because since M1113
+a read returns the last, and a replace must change the member a reader gets.
+Until 2026-12-04 the loop did stop at the **first**. On an object that holds a
+key twice (a parsed object can, since the parser keeps every member, and so can a built one, since
+`cJSON_AddItemToObject` does not look for the key), the replace then changed a member no read
+returned. Writing this chapter found that; Try it, step 3, measures what the function does now.
 
 ## The print buffer
 
@@ -557,12 +562,12 @@ building the array is linear in its size. Before M1085 the second line would
 have read 49,985,001. The last two lines show the guard: with the cache lost,
 one append walks the list once and repairs it, and the next is free again.
 
-**3. Two limits: a replace, and a detached tail.**
+**3. A replace on a key held twice, and a detached tail.**
 
 ```sh
 # in the jichi checkout, the same shell as step 1
 cat > "$T/limits.c" <<'EOF'
-/* limits.c -- what a replace replaces; what a stale tail does. */
+/* limits.c -- which member a replace replaces; what a stale tail does. */
 #include <stdio.h>
 #include <stdlib.h>
 #include "cJSON.h"
@@ -590,8 +595,8 @@ int main(void)
 
     o = cJSON_Parse("{\"a\":1,\"b\":2}");
     b = cJSON_GetObjectItem(o, "b");
-    o->child->next = NULL;        /* unlink the last member, as detach() */
-    b->prev = NULL;               /* does, and leave o->tail pointing at b */
+    o->child->next = NULL;        /* unlink the last member by hand and   */
+    b->prev = NULL;               /* leave o->tail pointing at b: a bug   */
     cJSON_AddNumberToObject(o, "c", 3);
     show("object:", o);
     printf("%-14s %s\n", "b->next:", b->next != NULL ? b->next->string : "-");
@@ -605,14 +610,15 @@ cc -std=c89 -pedantic -Wall -Wextra -Isrc/json -o "$T/limits" "$T/limits.c" src/
 ```
 
 ```
-replaced x:    {"x":3,"x":2}
-x reads as:    2
+replaced x:    {"x":1,"x":3}
+x reads as:    3
 object:        {"a":1}
 b->next:       c
 ```
 
-The first two lines are the first-against-last mismatch: the replace changed
-the first `"x"`, every read sees the second. The last two are the tail guard's
+The first two lines agree: the replace changed the last `"x"`, the one every
+read sees. Until 2026-12-04 they read `{"x":3,"x":2}` and `2`: the replace
+changed the first `"x"` and no read saw it. The last two are the tail guard's
 blind spot: the stale tail pointed at `b`, `b->next` was NULL, so the guard saw
 a healthy cache and linked `c` after a node that had left the list. If you have
 valgrind, `valgrind --leak-check=full "$T/limits"` reports "All heap blocks
@@ -646,53 +652,60 @@ shape. When a change must make code faster and *not* different, compare it
 with the old code, kept as an oracle, on inputs at the edges, and add a counter
 that proves the new path ran.
 
-### Two limits, measured for this chapter
+### Two limits, measured for this chapter, and fixed since
 
-The first is in no public record. An internal note of the drive that built M1085 logged it as a
+Both were limits when this chapter was written, on 2026-11-17. Both were fixed on 2026-12-04, each
+with a test that failed first: `tests/test_config_trust.c` (`test_filter_tail`) for the first,
+`tests/test_json.c` (`test_json_replace_last`) and check 9 of `tests/smoke/writer_reads_reader.sh`
+for the second. They stay here as they were found, because the way they were found is the lesson.
+
+The first was in no public record. An internal note of the drive that built M1085 logged it as a
 follow-up ("logged, not fixed"), calling the case "unreachable in-tree today"; no `docs/DEFERRED.md`
 row holds it, and the ROADMAP's M1085 entry says the opposite ("stays correct at a one-off cost").
-The second is in no record. Both were measured while writing this chapter, with Try it, step 3.
+The second was in no record. Both were measured while writing this chapter, with Try it, step 3.
 
 - **The tail guard cannot see a tail that left the list.** The comment over
   the guard says the cache may be "stale (a detach path unlinked the cached
   tail without updating it)" and that "the fallback walks to the real tail".
   The check is `child == NULL || child->next != NULL`, and a detached node has
-  `next == NULL`. `src/config/jc_config_trust.c:detach` can detach a last
-  member without updating `tail`, and
-  `src/config/jc_config_trust.c:jc_cfgtrust_filter` then frees it (or, for a narrowing key, moves
-  it into another object, where the stale tail would then point). An append after that reads and
-  writes freed memory, and the appended member never appears in the object: step 3 with `cJSON_Delete(b)` moved before
-  the append, built with `-fsanitize=address`, stops with a
-  heap-use-after-free in `cJSON_AddItemToArray`. Read at this tree, nothing
-  appends to that object afterwards: `src/config/jc_config.c:config_load_impl`
-  either merges it into another config as a read-only overlay or only reads
-  it. The defect is latent.
-- **A replace and a read can disagree.** The replace changes the first member
-  with a key, the read returns the last.
+  `next == NULL`. That is still so: the guard is unchanged, and step 3 shows it. What changed is
+  the one function in jichi that made such a tail. `src/config/jc_config_trust.c:detach` could
+  detach a last member without updating `tail`, and
+  `src/config/jc_config_trust.c:jc_cfgtrust_filter` then freed it (or, for a narrowing key, moved
+  it into another object, where the stale tail then pointed). An append after that would have read
+  and written freed memory, and the appended member would never have appeared in the object: step 3
+  with `cJSON_Delete(b)` moved before the append, built with `-fsanitize=address`, stops with a
+  heap-use-after-free in `cJSON_AddItemToArray`. Nothing appended to that object afterwards:
+  `src/config/jc_config.c:config_load_impl` either merges it into another config as a read-only
+  overlay or only reads it. The defect was latent, and `detach` now moves the tail back.
+- **A replace and a read could disagree.** The replace changed the first member
+  with a key, the read returned the last.
   `src/config/jc_config.c:jc_config_merge_json` finds a member with the
   last-wins read and then replaces by key, and
   `src/config/jc_configedit.c:jc_configedit_set_bool` does the same, so on a
-  config file that holds a key twice the replace lands on the member no read
+  config file that holds a key twice the replace landed on the member no read
   returns. The review of this course drove it through `jichi` itself: with a config holding
-  `"snapshots"` twice, `config set snapshots true` reports success and exits 0, while `config show`
-  still says the snapshots are off. Through `jc_config_merge_json`, a global config that holds a key
-  twice loses the project's override: the project's value lands on the first member and every read
-  returns the global's second. The same mismatch reaches a model's tool arguments:
+  `"snapshots"` twice, `config set snapshots true` reported success and exited 0, while `config show`
+  still said the snapshots were off. Through `jc_config_merge_json`, a global config that holds a key
+  twice lost the project's override: the project's value landed on the first member and every read
+  returned the global's second. The same mismatch reached a model's tool arguments:
   `jc_tool_unstring_args` (`src/tools/jc_tool.c`) converts a stringified array by replace, so
-  `{"edits":"[1]","edits":"[2]"}` reports two fixes while the read still returns the string
-  `"[2]"`.
+  `{"edits":"[1]","edits":"[2]"}` reported two fixes while the read still returned the string
+  `"[2]"`. Now the replace takes the last member, as the read does, and the conversion leaves a
+  member alone that stands again further on: it reports one fix, and the read returns the array.
 
-Both have one cause: an invariant kept in more than one place. The tail is kept
+Both had one cause: an invariant kept in more than one place. The tail is kept
 by whoever links nodes, inside the file or out. "Which member does a key name?"
-is answered one way by the reader and another way by the replacer. A rule kept
-in two places can drift apart while neither place changes.
+was answered one way by the reader and another way by the replacer. A rule kept
+in two places can drift apart while neither place changes. The fixes did not
+remove the second place; they made it agree, and gave each a test.
 
 ## Check yourself
 
 1. You hold `m`, a message node in the middle of an array. What does
    `cJSON_Delete(m)` free, and what should you do first?
-2. Why does `cJSON_ReplaceItemInObject` set `child->string = NULL` before
-   `cJSON_Delete(child)`?
+2. Why does `cJSON_ReplaceItemInObject` set `match->string = NULL` before
+   `cJSON_Delete(match)`?
 3. A tree prints to 600 bytes. Which buffer sizes does `pb_ensure` allocate on
    the way, and why is the last not 601?
 4. The parity test compares the new printer with a copy of the old one. Why is
@@ -718,7 +731,8 @@ in two places can drift apart while neither place changes.
 5. `tail` is not NULL, and `tail->next` is NULL, exactly as for a healthy tail.
    To catch it the guard would have to know whether the node is still in *this*
    list, which means walking the list (the cost the cache avoids), or every
-   unlinking path must update `tail`, as `strip_named_member` does.
+   unlinking path must update `tail`, as `strip_named_member` does and, since
+   2026-12-04, `detach`.
 
 </details>
 

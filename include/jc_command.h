@@ -69,6 +69,17 @@ jc_status jc_command_expand(const struct jc_command *c, const char *args_raw,
                             const char *cwd, struct jc_arena *a, int project_trusted,
                             const char *wsroot, char **out);
 
+/* Like jc_command_expand, but *shell_refused (may be NULL) receives the count
+ * of `!`-lines that were refused because the project is untrusted (M1260), so
+ * a caller can tell the operator how many shell lines were suppressed before
+ * the first model request. */
+jc_status jc_command_expand_count(const struct jc_command *c,
+                                  const char *args_raw,
+                                  const char *cwd, struct jc_arena *a,
+                                  int project_trusted,
+                                  const char *wsroot, char **out,
+                                  int *shell_refused);
+
 const struct jc_command *jc_command_find(const struct jc_command_set *s,
                                          const char *name);
 

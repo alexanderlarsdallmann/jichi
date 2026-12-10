@@ -23,7 +23,7 @@ jichi setup                      # 交互式向导
 jichi setup --from-global --preset developer
 # 或者，接手一个不熟悉的仓库（仅提议式分析 + 教程草稿）：
 jichi setup --onboard
-jichi --config local/config.json doctor   # 验证一切
+jichi doctor                     # 验证一切
 ```
 
 `doctor` 检查 libcurl、config、模型、密钥、可达性、git、MCP、LSP，以及

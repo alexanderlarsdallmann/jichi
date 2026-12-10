@@ -45,7 +45,7 @@
 # Runs no jichi and compiles nothing (hence *_lint.sh).
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 5
+t_plan 6
 tmp=$(smoke_tmp)
 
 # The count at M509 (all four Tsuiseki chapters). A floor exists so a broken
@@ -146,42 +146,190 @@ fi
 # them. Any-occurrence rather than first-occurrence deliberately: a line like
 # `    if (path == NULL) {` occurs in several functions and the block may quote
 # any of them, so demanding the first would report a defect that is not there.
-: > "$tmp/misplaced"
-while IFS="$(printf '\t')" read -r df dl tag bf; do
-    path=${tag%%:*}
-    fn=${tag#*:}
-    [ "$fn" = "$tag" ] && continue
-    [ -f "$SMOKE_ROOT/$path" ] || continue
-    [ -f "$bf" ] || continue
-    target=""
-    while IFS= read -r line; do
-        bare=$(printf '%s' "$line" | tr -d ' 	')
-        case "$bare" in
+#
+# M1294: the per-block logic is factored into _rql_check_quote_tag so the
+# fixture cells in check 6 run the SAME mechanism end-to-end cannot (SMOKE_ROOT
+# is this tree, FLOOR gates the extraction above). The target reaches awk
+# through ENVIRON: `awk -v target=` processes its value through awk's
+# backslash-escape rules, so a first line carrying `\\` is halved to one
+# backslash and `$0 == target` can never match it (the run-0202 witness,
+# /tmp/l3-repro2: file 2, `read -r` reader 2, `awk -v` 1, ENVIRON 2). The -v
+# program is kept verbatim as channel "v" so cell C1 can stay red-first.
+# _rql_occ_defs CHANNEL PATH -- the enclosing definition line for every
+# occurrence of $rql_target in PATH, through CHANNEL (e = ENVIRON, v = -v).
+_rql_occ_defs() {
+    if [ "$1" = v ]; then
+        awk -v target="$rql_target" '
+            /^[A-Za-z_][A-Za-z0-9_ \t*]*\(/ { def = $0 }
+            $0 == target { print def }
+        ' "$2"
+    else
+        TARGET="$rql_target" awk '
+            /^[A-Za-z_][A-Za-z0-9_ \t*]*\(/ { def = $0 }
+            $0 == ENVIRON["TARGET"] { print def }
+        ' "$2"
+    fi
+}
+# _rql_check_quote_tag CHANNEL df dl tag srcfile bodyfile badfile -- the one
+# tagged block that checks 1-4 indexed at df:dl: if tag is path:fn, find the
+# body's first quotable line (blanks and elision markers skipped, B3) and the
+# nearest column-0 definition of EVERY occurrence (any-occurrence, B2); if it
+# names none of them, append a finding to badfile.
+_rql_check_quote_tag() {
+    rql_ch=$1; rql_df=$2; rql_dl=$3; rql_tag=$4
+    rql_path=$5; rql_bf=$6; rql_bad=$7
+    rql_fn=${rql_tag#*:}
+    [ "$rql_fn" = "$rql_tag" ] && return 0
+    [ -f "$rql_path" ] || return 0
+    [ -f "$rql_bf" ] || return 0
+    rql_target=""
+    while IFS= read -r rql_line; do
+        rql_bare=$(printf '%s' "$rql_line" | tr -d ' 	')
+        case "$rql_bare" in
             ''|'...'|'/*...*/'|'#...') continue ;;
         esac
-        target=$line
+        rql_target=$rql_line
         break
-    done < "$bf"
-    [ -n "$target" ] || continue
-    # Every enclosing definition line, one per occurrence of $target.
-    if awk -v target="$target" '
-        /^[A-Za-z_][A-Za-z0-9_ \t*]*\(/ { def = $0 }
-        $0 == target { print def }
-    ' "$SMOKE_ROOT/$path" \
+    done < "$rql_bf"
+    [ -n "$rql_target" ] || return 0
+    if _rql_occ_defs "$rql_ch" "$rql_path" \
       | sed 's/(.*//; s/[^A-Za-z0-9_]*$//; s/.*[^A-Za-z0-9_]//' \
-      | grep -qx "$fn"
+      | grep -qx "$rql_fn"
     then
         :
     else
         printf '%s:%s: %s is not the function this block sits in\n' \
-            "$df" "$dl" "$tag" >> "$tmp/misplaced"
+            "$rql_df" "$rql_dl" "$rql_tag" >> "$rql_bad"
     fi
+}
+: > "$tmp/misplaced"
+while IFS="$(printf '\t')" read -r df dl tag bf; do
+    _rql_check_quote_tag e "$df" "$dl" "$tag" "$SMOKE_ROOT/${tag%%:*}" "$bf" "$tmp/misplaced"
 done < "$tmp/index"
 if [ ! -s "$tmp/misplaced" ]; then
     t_ok "every :function tag names the function its block is in"
 else
     t_fail "misplaced tag(s) ($(grep -c . "$tmp/misplaced")):"
     sed 's/^/# /' "$tmp/misplaced" | head -10
+fi
+
+# --- 6: M1294 cells C1-C4 -- the target channel ---------------------------------
+# The end-to-end above runs on this tree (SMOKE_ROOT), so the cells run
+# _rql_check_quote_tag against $tmp fixtures: the SAME per-block mechanism
+# check 5 uses (the factoring is the red-first device; the assertions are the
+# note's). "v" is the pre-fix channel, kept verbatim; "e" is the fix.
+l3="$tmp/l3"
+mkdir -p "$l3/src/chat"
+# alpha()'s first line is backslash-free; beta()'s first quotable line carries
+# two backslashes (the driver's `read -r` hands them on intact).
+cat > "$l3/src/chat/fake.c" <<'EOF'
+int alpha(int x)
+{
+    return x + 1;
+}
+
+static int beta(const char *s)
+{
+    if (s && *s == '\\') {
+        return 1;
+    }
+    return 0;
+}
+EOF
+# C2: the same fixture with beta's first line backslash-free.
+cat > "$l3/src/chat/fake2.c" <<'EOF'
+int alpha(int x)
+{
+    return x + 1;
+}
+
+static int beta(const char *s)
+{
+    if (s && *s) {
+        return 1;
+    }
+    return 0;
+}
+EOF
+# C4: the backslash line in alpha first and beta second.
+cat > "$l3/src/chat/fake4.c" <<'EOF'
+int alpha(int s)
+{
+    if (s && *s == '\\') {
+        return 1;
+    }
+    return 0;
+}
+
+static int beta(const char *s)
+{
+    if (s && *s == '\\') {
+        return 1;
+    }
+    return 0;
+}
+EOF
+# The block bodies, byte for byte the extraction at :88 would hand on.
+cat > "$l3/body-bs" <<'EOF'
+    if (s && *s == '\\') {
+EOF
+cat > "$l3/body-plain" <<'EOF'
+    if (s && *s) {
+EOF
+l3cells=0
+# C1: the false positive. The -v channel halves `\\` and reports the CORRECT
+# :beta tag misplaced (the RED line of the run-0202 finding); the ENVIRON
+# channel names beta and the report is empty.
+: > "$l3/bad-c1-v"; _rql_check_quote_tag v notes.md 12 "src/chat/fake.c:beta" "$l3/src/chat/fake.c" "$l3/body-bs" "$l3/bad-c1-v"
+: > "$l3/bad-c1-e"; _rql_check_quote_tag e notes.md 12 "src/chat/fake.c:beta" "$l3/src/chat/fake.c" "$l3/body-bs" "$l3/bad-c1-e"
+l3c1v=$(grep -c . "$l3/bad-c1-v"); l3c1e=$(grep -c . "$l3/bad-c1-e")
+sed 's/^/# C1 -v: /' "$l3/bad-c1-v"
+if [ "$l3c1v" -ge 1 ] && [ "$l3c1e" -eq 0 ]; then
+    :
+else
+    l3cells=$((l3cells + 1))
+    printf '# C1 FAIL: -v channel found %s (want >=1), ENVIRON channel found %s (want 0)\n' "$l3c1v" "$l3c1e"
+fi
+# C2: the control. Backslash-free first line: no finding on EITHER channel
+# (the ENVIRON channel is behaviour-equivalent where -v was never wrong).
+: > "$l3/bad-c2-v"; _rql_check_quote_tag v notes.md 20 "src/chat/fake2.c:beta" "$l3/src/chat/fake2.c" "$l3/body-plain" "$l3/bad-c2-v"
+: > "$l3/bad-c2-e"; _rql_check_quote_tag e notes.md 20 "src/chat/fake2.c:beta" "$l3/src/chat/fake2.c" "$l3/body-plain" "$l3/bad-c2-e"
+l3c2v=$(grep -c . "$l3/bad-c2-v"); l3c2e=$(grep -c . "$l3/bad-c2-e")
+if [ "$l3c2v" -eq 0 ] && [ "$l3c2e" -eq 0 ]; then
+    :
+else
+    l3cells=$((l3cells + 1))
+    printf '# C2 FAIL: -v channel found %s, ENVIRON channel found %s (want 0, 0)\n' "$l3c2v" "$l3c2e"
+fi
+# C3: M508 -- a genuine misplacement must still fire, on BOTH channels. The
+# backslash block tagged :alpha names the function it is not in.
+: > "$l3/bad-c3-v"; _rql_check_quote_tag v notes.md 12 "src/chat/fake.c:alpha" "$l3/src/chat/fake.c" "$l3/body-bs" "$l3/bad-c3-v"
+: > "$l3/bad-c3-e"; _rql_check_quote_tag e notes.md 12 "src/chat/fake.c:alpha" "$l3/src/chat/fake.c" "$l3/body-bs" "$l3/bad-c3-e"
+l3c3v=$(grep -c . "$l3/bad-c3-v"); l3c3e=$(grep -c . "$l3/bad-c3-e")
+sed 's/^/# C3 -v: /' "$l3/bad-c3-v"
+if [ "$l3c3v" -ge 1 ] && [ "$l3c3e" -ge 1 ]; then
+    :
+else
+    l3cells=$((l3cells + 1))
+    printf '# C3 FAIL: -v channel found %s, ENVIRON channel found %s (want >=1, >=1)\n' "$l3c3v" "$l3c3e"
+fi
+# C4: a genuine second occurrence is still found (any-occurrence, B2). The
+# backslash line occurs in alpha first and beta second; tagged :beta, the
+# ENVIRON channel must pass.
+: > "$l3/bad-c4-e"; _rql_check_quote_tag e notes.md 30 "src/chat/fake4.c:beta" "$l3/src/chat/fake4.c" "$l3/body-bs" "$l3/bad-c4-e"
+l3c4e=$(grep -c . "$l3/bad-c4-e")
+if [ "$l3c4e" -eq 0 ]; then
+    :
+else
+    l3cells=$((l3cells + 1))
+    printf '# C4 FAIL: ENVIRON channel found %s (want 0): ' "$l3c4e"
+    sed 's/^/# C4: /' "$l3/bad-c4-e"
+fi
+if [ "$l3cells" -eq 0 ]; then
+    t_ok "M1294 cells C1-C4: the target reaches awk backslash-safe (ENVIRON)"
+else
+    t_fail "$l3cells M1294 cell(s) failed (C1 red-first false positive, C2 control, C3 real misplacement, C4 any-occurrence):"
+    sed 's/^/# /' "$l3/bad-c1-v" "$l3/bad-c1-e" "$l3/bad-c2-v" "$l3/bad-c2-e" "$l3/bad-c3-v" "$l3/bad-c3-e" "$l3/bad-c4-e" | head -10
 fi
 
 t_done

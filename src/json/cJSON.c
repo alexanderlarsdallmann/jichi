@@ -27,6 +27,7 @@
 
 #include "cJSON.h"
 
+#include <float.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +91,8 @@ void cJSON_Delete(cJSON *item)
 
 /* Hard bound on the number of nodes ONE parse allocates (M1089, A-06).
  * M472's depth cap bounds nesting, but not node count: every value is a
- * malloc'd 64-byte node, so a dense array of small numbers is one node per
+ * malloc'd 72-byte node (72 on x86-64, since M1085's tail; 64 before it), so a
+ * dense array of small numbers is one node per
  * element, and a large-but-valid reply expands ~40x its bytes into tree
  * memory while it is parsed. The lead confirmed on head: a 1,000,000-element
  * array of numbers (1.9 MB) parses into ~78 MB peak RSS, delta 77,952 KB.
@@ -107,6 +109,17 @@ void cJSON_Delete(cJSON *item)
  * its OWN request bodies, are not capped. Runtime-lowerable for the test
  * (cJSON_jc_set_max_nodes, declared in cJSON.h). */
 #define JC_JSON_MAX_NODES 1000000
+
+/* The maximum length of a JSON number TEXT (digits, sign, point and
+ * exponent characters) that parse_number reads whole; a longer number
+ * makes the whole document refused, because the number's (N+1)th byte is
+ * left in the stream and then trips the container/end check. RFC 8259
+ * section 9 permits implementation limits on number range and precision.
+ * The value 63 is the limit the 64-byte buffer always enforced, kept, not
+ * moved: measured 2026-12-05 (card [214]). It drives both the buffer
+ * size (one more byte for the '\0') and the copy loop's bound, so they
+ * cannot drift apart. */
+#define JC_JSON_MAX_NUMBER_LEN 63
 
 struct parse_ctx {
     const char *p;    /* current position */
@@ -383,13 +396,14 @@ static int number_to_int(double val)
 
 static cJSON *parse_number(struct parse_ctx *c)
 {
-    char buf[64];
+    char buf[JC_JSON_MAX_NUMBER_LEN + 1];
     int i = 0;
     const char *p = c->p;
     cJSON *node;
     double val;
+    char *stop;
 
-    while (p < c->end && i < (int)sizeof(buf) - 1) {
+    while (p < c->end && i < JC_JSON_MAX_NUMBER_LEN) {
         char ch = *p;
         if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '+' ||
             ch == '.' || ch == 'e' || ch == 'E') {
@@ -404,7 +418,20 @@ static cJSON *parse_number(struct parse_ctx *c)
         c->ok = 0;
         return NULL;
     }
-    val = strtod(buf, NULL);
+    val = strtod(buf, &stop);
+    if (stop != buf + i) {
+        /* strtod did not read the whole token, so the token is not a number:
+         * `10-5`, `1e5e5`, `1.2.3`, a lone `-`. Until 2026-12-04 the end
+         * pointer was not asked for, the value of the part strtod did read
+         * was kept (10; 100000; 1.2; 0) and the rest was dropped: a wrong
+         * value that looks like a right one, in a config file or in a
+         * model's tool arguments. Now the document is refused. What strtod
+         * reads whole stays accepted, though JSON's grammar is narrower:
+         * `+5`, `01`, `.5`, `1.` each have one reading, and there is nothing
+         * to guess. */
+        c->ok = 0;
+        return NULL;
+    }
     node = parse_new_item(c);
     if (node == NULL) {
         c->ok = 0;
@@ -598,9 +625,9 @@ static cJSON *parse_value(struct parse_ctx *c)
         case '{':
         case '[': {
             /* The ONLY recursion in this parser, so the depth bound lives here
-             * rather than in parse_object/parse_array -- each of those has five
-             * return points, and a counter decremented at five of them is a
-             * counter that leaks at the sixth someone adds (M472). */
+             * rather than in parse_object/parse_array -- parse_array has five return
+             * points, parse_object seven, and a counter decremented at all but one of
+             * them is a counter that leaks at the one someone adds (M472). */
             cJSON *v;
             if (c->depth >= JC_JSON_MAX_DEPTH) {
                 c->ok = 0;
@@ -623,10 +650,15 @@ cJSON *cJSON_Parse(const char *value)
     struct parse_ctx c;
     cJSON *root;
 
+    /* M1094 (G3); M1278: BEFORE the NULL test -- a NULL argument is a call
+     * (the header says the flag describes the most recent cJSON_Parse call)
+     * and it is not a cap refusal, so it must read 0; a parse refused by the
+     * cap followed by cJSON_Parse(NULL) used to leave the stale 1. Every
+     * return path now starts from the cleared flag. */
+    g_cjson_last_parse_refused_by_cap = 0;
     if (value == NULL) {
         return NULL;
     }
-    g_cjson_last_parse_refused_by_cap = 0; /* M1094 (G3) */
     c.p = value;
     c.end = value + strlen(value);
     c.ok = 1;
@@ -872,45 +904,56 @@ int cJSON_AddItemToObject(cJSON *object, const char *string, cJSON *item)
     return cJSON_AddItemToArray(object, item);
 }
 
+/* Replace the member that a READ of `string` returns: the LAST member with
+ * that key (cJSON_GetObjectItemCaseSensitive, M1113). An object that holds a
+ * key twice is rare and legal, and "which member does a key name?" must have
+ * one answer in this file. Until 2026-12-04 this function took the FIRST
+ * match while every read took the last: a replace returned 1 and no reader
+ * saw the new value (`config set` on a config file holding the key twice;
+ * jc_config_merge_json over such a base; jc_tool_unstring_args on a model's
+ * argument given twice). Returns 1 when a member was replaced (newitem is
+ * the object's now), 0 when there is none (newitem stays the caller's). */
 int cJSON_ReplaceItemInObject(cJSON *object, const char *string,
                               cJSON *newitem)
 {
     cJSON *child;
+    cJSON *match = NULL;
     if (object == NULL || string == NULL || newitem == NULL) {
         return 0;
     }
-    child = object->child;
-    while (child != NULL) {
+    for (child = object->child; child != NULL; child = child->next) {
         if (child->string != NULL && strcmp(child->string, string) == 0) {
-            /* newitem inherits the member key from the old item. */
-            if (newitem->string != NULL) {
-                free(newitem->string);
-            }
-            newitem->string = child->string;
-            child->string = NULL;
-            newitem->prev = child->prev;
-            newitem->next = child->next;
-            if (child->prev != NULL) {
-                child->prev->next = newitem;
-            } else {
-                object->child = newitem;
-            }
-            if (child->next != NULL) {
-                child->next->prev = newitem;
-            } else {
-                /* child was the tail of object; newitem takes its place, so it
-                 * is the new tail (M1085/F-05). The count is unchanged -- this is
-                 * an in-place replacement, not a detach. */
-                object->tail = newitem;
-            }
-            child->next = NULL;
-            child->prev = NULL;
-            cJSON_Delete(child);
-            return 1;
+            match = child;   /* remember, do not stop at the first */
         }
-        child = child->next;
     }
-    return 0;
+    if (match == NULL) {
+        return 0;
+    }
+    /* newitem inherits the member key from the old item. */
+    if (newitem->string != NULL) {
+        free(newitem->string);
+    }
+    newitem->string = match->string;
+    match->string = NULL;
+    newitem->prev = match->prev;
+    newitem->next = match->next;
+    if (match->prev != NULL) {
+        match->prev->next = newitem;
+    } else {
+        object->child = newitem;
+    }
+    if (match->next != NULL) {
+        match->next->prev = newitem;
+    } else {
+        /* match was the tail of object; newitem takes its place, so it
+         * is the new tail (M1085/F-05). The count is unchanged -- this is
+         * an in-place replacement, not a detach. */
+        object->tail = newitem;
+    }
+    match->next = NULL;
+    match->prev = NULL;
+    cJSON_Delete(match);
+    return 1;
 }
 
 cJSON *cJSON_AddStringToObject(cJSON *object, const char *name, const char *string)
@@ -1119,9 +1162,26 @@ static void pb_put_string(struct print_buf *b, const char *s)
 
 static void pb_put_number(struct print_buf *b, double d)
 {
-    char tmp[64];
-    if (d != d || d > 1.0e300 || d < -1.0e300) {
+    /* 320: room for the longest thing %.0f can print for ANY double (-DBL_MAX
+     * is 310 characters, 311 with the terminator). The branches below send
+     * only short values to each format, so 64 bytes held every CORRECT call.
+     * But one compiler passed sprintf a different double from the one checked
+     * here (zig cc 0.17.1, big-endian ARM hard-float, no -O: the two words of
+     * the first variadic double swapped), sprintf printed 85 digits, and the
+     * stack check ended the program. An unbounded call is allowed in this file
+     * on the strength of its buffer, so the buffer is sized for what the call
+     * can print, not for what the caller means to pass. tests/smoke/
+     * sprintf_lint.sh check 4 holds the size. */
+    char tmp[320];
+    if (d != d || d > DBL_MAX || d < -DBL_MAX) {
         /* NaN/Inf are not valid JSON; emit null. */
+        /* Only those two. The bound is DBL_MAX, the largest finite double:
+         * above it there is nothing but infinity. Until 2026-12-04 the bound
+         * was 1.0e300, which also caught every finite double from there to
+         * DBL_MAX (1.797e308): `[1e301]` was printed as `[null]`, a number
+         * that changed type on the way out. The branches below print such a
+         * value with %.15g or %.17g, never with %.0f (that one is for whole
+         * numbers under 2^53), so the buffer's reasoning is unchanged. */
         pb_puts(b, "null");
         return;
     }

@@ -39,12 +39,15 @@ static void append_number(cJSON *arr, double v)
     JC_CHECK(cJSON_AddItemToArray(arr, item) != 0);
 }
 
-/* Mimic the external prev-based detach in src/config/jc_config_trust.c:434
- * (jc_config_trust.c:434), which unlinks an element without touching the
- * container's cached tail: it walks from the head to find the element and its
- * predecessor, splices the element out, and leaves `obj->tail` alone. Detaching a
- * MID element leaves the tail correct (the last node is untouched); this is the
- * common case, and it must not force the next append to re-walk. */
+/* Mimic the external detach in src/config/jc_config_trust.c AS IT WAS until
+ * 2026-12-04: it unlinked an element without touching the container's cached
+ * tail -- it walks from the head to find the element and its predecessor,
+ * splices the element out, and leaves `obj->tail` alone. Detaching a MID
+ * element leaves the tail correct (the last node is untouched); this is the
+ * common case, and it must not force the next append to re-walk. (The real
+ * function now moves the tail back when it unlinks the LAST element;
+ * tests/test_config_trust.c, test_filter_tail, holds that. This copy stays
+ * as it is: the leg tests the append's guard, not that function.) */
 static void detach_mid(cJSON *obj, cJSON *it)
 {
     cJSON *p = obj->child;

@@ -37,7 +37,7 @@
 # "config: valid JSON" and friends), so cells 7-8 make no request at all.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 10
+t_plan 13
 smoke_home
 tmp=$(smoke_tmp)
 JQ="$SMOKE_TOOLS/jsonq"
@@ -67,7 +67,8 @@ mm_start "$tmp/nop.mm" "$tmp/cap1"
 mm_stop
 nreq=$(ls "$tmp/cap1"/req.* 2>/dev/null | wc -l)
 if [ $rc1 -eq 0 ] && [ "$nreq" -eq 0 ] && \
-   [ "$("$JQ" '.models[0].contextLength' "$ws1/local/config.json")" = "4096" ]; then
+   [ "$("$JQ" '.models[0].contextLength' "$ws1/local/config.json")" = "4096" ] && \
+   ! $G -q 'no context length recorded' "$tmp/out1"; then
     t_ok "--context-length 4096 writes the window and makes no request (B1)"
 else
     t_fail "cell 1: rc=$rc1 reqs=$nreq len=$("$JQ" '.models[0].contextLength' "$ws1/local/config.json" 2>/dev/null)"
@@ -76,7 +77,7 @@ fi
 # --- cell 2 (B3, KEEPING): --context-length 0 is a refusal -------------------
 ws2=$(smoke_tmp)
 (cd "$ws2" && with_deadline 30 "$BIN" setup --preset generic \
-    --provider openai --model m1 --key-env JICHI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model m1 --key-env JICHI_API_KEY \
     --context-length 0 --config-target local < /dev/null \
     > "$tmp/out2" 2>&1); rc2=$?
 if [ $rc2 -eq 2 ] && $G -q 'wants a positive token count or' "$tmp/out2"; then
@@ -88,7 +89,7 @@ fi
 # --- cell 3 (B3, KEEPING): --context-length bogus is a refusal ---------------
 ws3=$(smoke_tmp)
 (cd "$ws3" && with_deadline 30 "$BIN" setup --preset generic \
-    --provider openai --model m1 --key-env JICHI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model m1 --key-env JICHI_API_KEY \
     --context-length bogus --config-target local < /dev/null \
     > "$tmp/out3" 2>&1); rc3=$?
 if [ $rc3 -eq 2 ] && $G -q 'wants a positive token count or' "$tmp/out3"; then
@@ -141,6 +142,7 @@ mm_stop
 if [ $rc5 -eq 0 ] && \
    $G -q 'this server does not publish model limits (HTTP 404)' "$tmp/out5" && \
    $G -q 'will assume 32000 tokens' "$tmp/out5" && \
+   $G -q 'no context length recorded' "$tmp/out5" && \
    ! "$JQ" -q '.models[0].contextLength' "$ws5/local/config.json"; then
     t_ok "auto against a 404 server: reported, still rc 0, contextLength absent (B2)"
 else
@@ -244,10 +246,13 @@ ctxdrive() {
         printf '%s\n' 'delay 500' 'expect "What are you walking into?" 30' 'delay 400' 'send "\r"'
         printf '%s\n' 'delay 500' 'expect "What are you running on?" 30' 'delay 400' 'send "\r"'
         printf '%s\n' 'delay 500' 'expect "How are you working?" 30' 'delay 400' 'send "\r"'
-        printf '%s\n' 'expect "Model provider:" 30' 'delay 400' 'send "1\r"'
-        printf '%s\n' 'expect "apiBase URL" 30' "delay 400" "send \"http://127.0.0.1:$MM_PORT/v1\r\""
+        printf '%s\n' 'expect "Which protocol does your endpoint speak" 30' 'delay 400' 'send "1\r"'
+        printf '%s\n' 'expect "apiBase:" 30' "delay 400" "send \"http://127.0.0.1:$MM_PORT/v1\r\""
         printf '%s\n' 'delay 800' 'expect "Models this endpoint serves" 30' 'delay 400' 'send "1\r"'
-        printf '%s\n' 'expect "name of the env var holding your API key" 30' 'delay 400' 'send "JICHI_API_KEY\r"'
+        # F41: the mock is an endpoint on this machine, for which the wizard's
+        # question reads "a key (Enter = none)". This walk names a variable, as
+        # for a gateway, because the published figure is asked for with a key.
+        printf '%s\n' 'expect "name of the env var holding a key" 30' 'delay 400' 'send "JICHI_API_KEY\r"'
         if [ -n "$2" ]; then
             printf '%s\n' "delay 600" "$2"
         fi
@@ -288,7 +293,8 @@ if [ $rc9 -eq 0 ] && [ -f "$tmp/pty9.log" ] && \
    $G -q 'context length in tokens' "$tmp/pty9.log" && \
    $G -q 'that endpoint lists 977232 tokens for jlu/m1' "$tmp/pty9.log" && \
    [ "$("$JQ" '.models[0].contextLength' "$ws9/local/config.json")" = "977232" ] && \
-   [ "$nreq9" -eq 2 ]; then
+   [ "$nreq9" -eq 2 ] && \
+   ! $G -q 'no context length recorded' "$tmp/pty9.log"; then
     t_ok "wizard: the published figure is hinted, pre-filled and written on Enter (B4)"
 else
     t_fail "cell 9: rc=$rc9 hint=$(grep -c 'that endpoint lists' "$tmp/pty9.log" 2>/dev/null) len=$("$JQ" '.models[0].contextLength' "$ws9/local/config.json" 2>/dev/null) reqs=$nreq9"
@@ -365,7 +371,8 @@ if [ $rc10b -eq 0 ] && [ -f "$tmp/pty10b.log" ] && \
    ! $G -q 'that endpoint lists' "$tmp/pty10b.log" && \
    [ "$nreq10b" -eq 1 ] && \
    "$JQ" -q '.' "$ws10b/local/config.json" && \
-   ! "$JQ" -q '.models[0].contextLength' "$ws10b/local/config.json"; then
+   ! "$JQ" -q '.models[0].contextLength' "$ws10b/local/config.json" && \
+   $G -q 'no context length recorded' "$tmp/pty10b.log"; then
     ok10b=1
 fi
 # ONE check, two drives: A (404, no hint, typed number written) and B
@@ -375,6 +382,77 @@ if [ $ok10a -eq 1 ] && [ $ok10b -eq 1 ]; then
     t_ok "wizard: no figure means no hint (404: typed number written; no key: request never happens, blank skips) (B5+B6)"
 else
     t_fail "cell 10: driveA rc=$rc10a ok=$ok10a len=$("$JQ" '.models[0].contextLength' "$ws10a/local/config.json" 2>/dev/null); driveB rc=$rc10b ok=$ok10b reqs=$nreq10b"
+fi
+
+# --- cell 11 (B1, M1257, RED on arrival): the flag path records NO context ---
+# length, and the shared closing must NOW say so. No --context-length, and the
+# preset (generic) sets no contextLimit, so the written config carries neither
+# member (jsonq missing path = rc 1, so `! "$JQ" -q` is the assertion) and the
+# closing prints the line naming the 32000 fallback and --context-length.
+ws11=$(smoke_tmp)
+(cd "$ws11" && with_deadline 30 "$BIN" setup --preset generic \
+    --provider openai --model m1 \
+    --api-base "http://127.0.0.1:1/v1" --key-env JICHI_API_KEY \
+    --config-target local < /dev/null \
+    > "$tmp/out11" 2>&1); rc11=$?
+CFG11="$ws11/local/config.json"
+if [ $rc11 -eq 0 ] && \
+   ! "$JQ" -q '.models[0].contextLength' "$CFG11" && \
+   ! "$JQ" -q '.contextLimit' "$CFG11" && \
+   $G -q 'no context length recorded' "$tmp/out11" && \
+   $G -q '32000' "$tmp/out11" && \
+   $G -q 'pass --context-length' "$tmp/out11"; then
+    t_ok "flag path with no --context-length: unrecorded, closing names the 32000 fallback (M1257)"
+else
+    t_fail "cell 11: rc=$rc11 haslen=$("$JQ" -q '.models[0].contextLength' "$CFG11" 2>/dev/null; echo rc=$?) haslim=$("$JQ" -q '.contextLimit' "$CFG11" 2>/dev/null; echo rc=$?) line=$(grep -c 'no context length recorded' "$tmp/out11" 2>/dev/null)"
+fi
+
+# --- cell 12 (B3, M1257, KEEP pin, green on arrival): the preset's own -------
+# contextLimit suppresses the note. small-local's apply sets context_limit 6000
+# (measured on head: the flag path writes "contextLimit": 6000), so the gate
+# (context_length <= 0 AND context_limit <= 0) is false and the line is ABSENT.
+ws12=$(smoke_tmp)
+(cd "$ws12" && with_deadline 30 "$BIN" setup --preset small-local \
+    --provider openai --model m1 \
+    --api-base "http://127.0.0.1:1/v1" --key-env JICHI_API_KEY \
+    --config-target local < /dev/null \
+    > "$tmp/out12" 2>&1); rc12=$?
+CFG12="$ws12/local/config.json"
+if [ $rc12 -eq 0 ] && \
+   [ "$("$JQ" '.contextLimit' "$CFG12")" = "6000" ] && \
+   ! $G -q 'no context length recorded' "$tmp/out12"; then
+    t_ok "small-local's contextLimit 6000 counts as recorded: no closing note (M1257)"
+else
+    t_fail "cell 12: rc=$rc12 lim=$("$JQ" '.contextLimit' "$CFG12" 2>/dev/null) line=$(grep -c 'no context length recorded' "$tmp/out12" 2>/dev/null)"
+fi
+
+# --- cell 13 (B7, M1257-b, RED on arrival): the merge regression --------------
+# The M1257 gate read `ans` (context_length <= 0 && context_limit <= 0), but the
+# merge path (jc_setup_merge_config -> apply_answers) writes contextLength ONLY
+# when a->context_length > 0 -- an EXISTING contextLength is kept in the emitted
+# file even when ans->context_length is 0. So a second flag-path run (no
+# --context-length) against an existing local config prints the "no context
+# length recorded" note while the written file STILL records 4096: the note
+# claims nothing is recorded while the file records 4096. The gate must read
+# the EMITTED config, not ans. Two runs, one ws (a closed port -- offline):
+ws13=$(smoke_tmp)
+(cd "$ws13" && with_deadline 30 "$BIN" setup --preset generic \
+    --provider openai --model m1 \
+    --api-base "http://127.0.0.1:1/v1" --key-env JICHI_API_KEY \
+    --context-length 4096 --config-target local < /dev/null \
+    > "$tmp/out13a" 2>&1); rc13a=$?
+(cd "$ws13" && with_deadline 30 "$BIN" setup --preset generic \
+    --provider openai --model m1 \
+    --api-base "http://127.0.0.1:1/v1" --key-env JICHI_API_KEY \
+    --config-target local < /dev/null \
+    > "$tmp/out13b" 2>&1); rc13b=$?
+CFG13="$ws13/local/config.json"
+if [ $rc13a -eq 0 ] && [ $rc13b -eq 0 ] && \
+   [ "$("$JQ" '.models[0].contextLength' "$CFG13")" = "4096" ] && \
+   ! $G -q 'no context length recorded' "$tmp/out13b"; then
+    t_ok "merge keeps an existing contextLength: the closing note stays silent (M1257-b)"
+else
+    t_fail "cell 13: rc13a=$rc13a rc13b=$rc13b kept=$("$JQ" '.models[0].contextLength' "$CFG13" 2>/dev/null) note=$(grep -c 'no context length recorded' "$tmp/out13b" 2>/dev/null)"
 fi
 
 t_done

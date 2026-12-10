@@ -20,6 +20,20 @@
 static const char *const GUIDE_SETUP[] = {
     "## The flow\n",
     "\n",
+    "**The wizard asks which protocol your endpoint speaks, not which company it belongs to.**\n",
+    "There are two: *OpenAI-compatible*, which LM Studio, llama.cpp's `llama-server`, Ollama, vLLM\n",
+    "and most gateways speak, and *Anthropic Messages*. Then you type the address of the endpoint.\n",
+    "The examples it shows are servers on your own machine (`http://localhost:1234/v1` for LM\n",
+    "Studio, `http://localhost:8080/v1` for `llama-server`, `http://localhost:11434/v1` for\n",
+    "Ollama); a gateway you have access to works the same way.\n",
+    "\n",
+    "**Four questions have no recommendation behind Enter.** The wizard says \"Press Enter at any\n",
+    "question to take the default\", so a default is advice. At the protocol, at the address and in\n",
+    "the list of models an endpoint serves there is none: Enter asks again. For an endpoint on\n",
+    "this machine (`localhost`, `127.x`, `[::1]`) Enter at the key question means *no key*, and\n",
+    "nothing about a key is written; for any other endpoint the wizard asks for the NAME of the\n",
+    "variable that holds your key.\n",
+    "\n",
     "```mermaid\n",
     "flowchart TD\n",
     "  S[\"jichi setup\"] --> R{\"role preset?\"}\n",
@@ -450,7 +464,7 @@ static const char *const GUIDE_COMMANDS[] = {
     "| `/context` | Show where the context budget went. |\n",
     "| `/compact` | Compress the conversation so a long run fits. |\n",
     "| `/clear` | Drop the conversation and start fresh. |\n",
-    "| `/learn` | The lesson loop: `analyze` mines the logs, `apply` commits the draft. |\n",
+    "| `/learn` | The **agent's** lesson loop -- draft, then `jichi learn apply`; [docs/LEARNING.md](LEARNING.md). Your own learning: `jichi guide learner`. |\n",
     "\n",
     "`jichi guide commands` prints this table — the compiled-in guide is the\n",
     "agent's ground truth for the same commands.\n",
@@ -508,6 +522,8 @@ void jc_guide_skill_body(struct jc_sb *out)
 {
     jc_sb_append(out, "# jichi guide\n");
     jc_sb_append(out, "\n");
+    jc_sb_append(out, "## limits\n");
+    jc_guide_append_topic(out, "limits");
     jc_sb_append(out, "## setup\n");
     jc_guide_append_topic(out, "setup");
     jc_sb_append(out, "## model\n");
@@ -516,8 +532,6 @@ void jc_guide_skill_body(struct jc_sb *out)
     jc_guide_append_topic(out, "learner");
     jc_sb_append(out, "## agents\n");
     jc_guide_append_topic(out, "agents");
-    jc_sb_append(out, "## limits\n");
-    jc_guide_append_topic(out, "limits");
     jc_sb_append(out, "## commands\n");
     jc_guide_append_topic(out, "commands");
     jc_sb_append(out, "Project-specific skills live in .jichi/skills/ and "
@@ -543,8 +557,9 @@ void jc_skill_add_builtin(struct jc_skill_set *s, struct jc_arena *a)
     jc_vec_init(&sk.tools, sizeof(char *));
     sk.name = jc_arena_strdup(a, "jichi-guide");
     sk.description = jc_arena_strdup(a,
-        "Set up or explain jichi. Load before configuring jichi, or "
-        "before telling anyone how to use it.");
+        "Set up or explain jichi. Load before configuring jichi, "
+        "or before telling anyone how to use it. Before claiming "
+        "a setup works, call check_model.");
     sk.body = jc_arena_strdup(a, b != NULL ? b : "");
     free(b);
     sk.dir = jc_arena_strdup(a, "");

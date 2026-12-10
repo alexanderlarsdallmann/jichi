@@ -104,11 +104,29 @@ ads() {
     done
 }
 
+# Membership with an early stop, for LITERAL names only: a caller's earlier
+# `ads "$f" | grep -qx "$t"` reader exits on the first match, so the loop's
+# remaining entries print into a closed pipe -- 67 I/O-error lines under
+# systemd's trap '' PIPE (the host nightly), rc unchanged. A full-line
+# `[ = ]` match agrees with grep -qx exactly for the regex-free names this
+# driver uses; a pattern metacharacter in $2 would not.
+ads_has() {
+    tail -1 "$1" > "$tmp/body.json" || return 1
+    _i=0
+    while :; do
+        _n=$("$SMOKE_TOOLS/jsonq" ".tools[$_i].function.name" "$tmp/body.json" \
+              2>/dev/null) || break
+        [ "$_n" = "$2" ] && return 0
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
 # --- 2: the subagent is NOT offered the three main-agent tools -----------------
 bad=""
 for f in $sub; do
     for t in todowrite todoread board; do
-        ads "$f" | grep -qx "$t" && bad="$bad $t"
+        ads_has "$f" "$t" && bad="$bad $t"
     done
 done
 if [ -z "$bad" ]; then
@@ -124,7 +142,7 @@ miss=""
 for t in todowrite todoread board; do
     found=0
     for f in $top; do
-        ads "$f" | grep -qx "$t" && found=1
+        ads_has "$f" "$t" && found=1
     done
     [ "$found" = "1" ] || miss="$miss $t"
 done
@@ -142,7 +160,11 @@ for f in $sub; do
     n=$(ads "$f" | grep -c .)
     [ "$n" -gt "$nsub" ] && nsub=$n
 done
-if [ "$nsub" -ge 10 ] && for f in $sub; do ads "$f"; done | grep -qx "read_file"; then
+hasrf=0
+for f in $sub; do
+    ads_has "$f" read_file && hasrf=1
+done
+if [ "$nsub" -ge 10 ] && [ "$hasrf" = "1" ]; then
     t_ok "the subagent still gets its ordinary tools ($nsub advertised)"
 else
     t_fail "the subagent's array is $nsub entries -- the filter is too broad, or the extraction is reading nothing"
@@ -151,7 +173,11 @@ fi
 # --- 5: spawn_parallel is still hidden from the subagent (pre-existing) --------
 # The exclude_name mechanism runs in the same loop as the new filter; this proves the
 # new `continue` did not land above it and swallow the older exclusions.
-if ! for f in $sub; do ads "$f"; done | grep -qx "spawn_parallel"; then
+haspp=1
+for f in $sub; do
+    ads_has "$f" spawn_parallel && haspp=0
+done
+if [ "$haspp" = "1" ]; then
     t_ok "spawn_parallel is still excluded from the subagent"
 else
     t_fail "the pre-existing exclude_name filter stopped working"

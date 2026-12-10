@@ -1,9 +1,10 @@
 #!/bin/sh
 # M823 (N5, threadwork's weekend drive): the control client's exit status tells a
-# supervisor script "delivered and queued, waiting" apart from "not delivered". A
+# supervisor script "sent and not yet answered, waiting" apart from "not delivered". A
 # command whose connect and write both succeed but whose reply does not arrive
-# within the client's wait was DELIVERED -- it is queued for the next tool boundary,
-# which a run stuck in a long model call has not reached. That now exits 3, distinct
+# within the client's wait was SENT -- it waits for the run's next tool boundary,
+# which a run stuck in a long model call has not reached. (F38: the client cannot
+# know more; a run that ends first refuses a note.) That exits 3, distinct
 # from the 1 a failed connect returns. Before M823 both were 1, so a supervisor
 # could not tell "wait and re-check" from "the run is gone".
 #
@@ -12,7 +13,7 @@
 # JC_CONTROL_CLIENT_SECS connects, writes, and gets no reply -> exit 3.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 3
+t_plan 4
 smoke_home
 tmp=$(smoke_tmp); ws=$(smoke_tmp)
 
@@ -44,16 +45,25 @@ if [ -S "$tmp/c.sock" ]; then
 else
     kill "$RUN_PID" 2>/dev/null
     t_fail "control socket never appeared"; t_fail "skipped -- no socket"
-    t_fail "skipped -- no socket"; mm_stop; t_done
+    t_fail "skipped -- no socket"; t_fail "skipped -- no socket"; mm_stop; t_done
 fi
 
-# Delivered but no reply within a 2 s wait: exit 3 (queued), not 1 (not delivered).
+# Sent but no reply within a 2 s wait: exit 3 (not yet answered), not 1 (not delivered).
 JC_CONTROL_CLIENT_SECS=2 "$BIN" control "$tmp/c.sock" status < /dev/null \
     > "$tmp/q.out" 2>&1
 qrc=$?
 [ "$qrc" = "3" ] \
-    && t_ok "a delivered-but-unanswered command exits 3 (queued), not 1" \
-    || t_fail "queued status exited $qrc, expected 3 (out: $(head_bytes 160 "$tmp/q.out"))"
+    && t_ok "a sent-but-unanswered command exits 3, not 1" \
+    || t_fail "the unanswered status exited $qrc, expected 3 (out: $(head_bytes 160 "$tmp/q.out"))"
+# F38: the sentence says what the client knows. It sent the command and has no
+# answer; it does not know that anything is queued (a run that ends first
+# refuses a note).
+if grep -q 'the command was sent and is not yet answered' "$tmp/q.out" \
+   && ! grep -q 'delivered and is queued' "$tmp/q.out"; then
+    t_ok "the exit-3 sentence says sent and not yet answered, and no longer claims the command is queued"
+else
+    t_fail "the exit-3 sentence: $(head_bytes 260 "$tmp/q.out")"
+fi
 
 # Contrast: a connect that fails (no such socket) is 'not delivered' -> exit 1.
 "$BIN" control "$tmp/nope.sock" status < /dev/null > "$tmp/n.out" 2>&1

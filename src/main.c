@@ -8,6 +8,7 @@
  * to stdout. The interactive TUI is provided by the tui subsystem (M5).
  */
 
+#include "jc_childexit.h"
 #include "jc_platform.h"
 #include "jc_msg.h"   /* M566: the headless renderers speak prose too */
 #include "jc_mem.h"
@@ -481,7 +482,9 @@ static void build_help(struct jc_sb *sb, const char *argv0)
     jc_sb_append_fmt(sb, "                         `setup --import <continue|opencode config>`"
            " converts an\n");
     jc_sb_append_fmt(sb, "                         existing config into a jichi config + .jichi/ "
-           "tree;\n");
+           "tree\n");
+    jc_sb_append_fmt(sb, "                         (DEPRECATED: removed in a later release, "
+           "with jichi-convert);\n");
     jc_sb_append_fmt(sb, "                         `--journey`/`--machine`/`--stance`"
            " <name> layer onto it\n");
     jc_sb_append_fmt(sb, "                         (setup asks for both; --preset <journey>"
@@ -517,6 +520,10 @@ static void build_help(struct jc_sb *sb, const char *argv0)
     jc_sb_append_fmt(sb, "                         --unattended judges the config as an "
            "unattended-loop\n");
     jc_sb_append_fmt(sb, "                         posture and exits 1 on an unsafe one)\n");
+    jc_sb_append_fmt(sb, "  config origin [key]    For each key a config file sets: the "
+           "value in effect\n");
+    jc_sb_append_fmt(sb, "                         and the file it comes from (global, "
+           "project, --config)\n");
     jc_sb_append_fmt(sb, "  config [path|show|validate]  Name the config file(s) in effect, "
            "summarise the\n");
     jc_sb_append_fmt(sb, "                         resolved settings, or confirm it parsed; "
@@ -642,10 +649,12 @@ static void build_help(struct jc_sb *sb, const char *argv0)
            "json for machine-readable rows)\n");
     jc_sb_append_fmt(sb, "  control <sock> <verb>  Steer a running --control run: status | "
            "inject <text> | pause [--extend] |\n");
-    jc_sb_append_fmt(sb, "                         resume | abort | mode <chat|plan>  "
-           "(--extend credits the paused\n");
-    jc_sb_append_fmt(sb, "                         time back to the deadline; mode only ever "
-           "NARROWS the posture)\n");
+    jc_sb_append_fmt(sb, "                         resume | abort | mode <chat|plan> | "
+           "stop-task <n> [reason...]\n");
+    jc_sb_append_fmt(sb, "                         inject-task <n> <text...> | cancel-cmd "
+           "[<n> [reason...]]\n");
+    jc_sb_append_fmt(sb, "                         (--extend credits the paused time back to "
+           "the deadline; mode only ever NARROWS the posture)\n");
     jc_sb_append_fmt(sb, "  learn analyze [path]   Mine telemetry + recent sessions for "
            "recurring problems (offline)\n");
     jc_sb_append_fmt(sb, "  learn apply            Commit a reviewed .jichi/lessons.draft.md "
@@ -1651,6 +1660,21 @@ static int parse_args(int argc, char **argv, struct cli_args *out)
                         "whitespace; it will match nothing. --edit-scope is "
                         "repeatable -- pass each glob separately "
                         "(--edit-scope A --edit-scope B).\n", argv[i + 1]);
+            }
+            /* Card [125] (SV:2337 j): an ABSOLUTE pattern matches no file in
+             * the workspace. jc_env_path_in_scope makes a workspace path
+             * root-relative (jc_env_relpath) before jc_glob_match, so a
+             * pattern starting with '/' can only ever meet a path OUTSIDE the
+             * root, and
+             * every in-workspace write is refused as out of scope (reproduced
+             * on 0e301f54: absolute 3/3 refused, '**' 3/3 written). Warn at
+             * parse time, as for whitespace; the pattern is still kept. */
+            if (argv[i + 1][0] == '/') {
+                fprintf(stderr, "warning: --edit-scope pattern '%s' is "
+                        "absolute; patterns are matched against paths relative "
+                        "to the workspace root, so it matches no file in the "
+                        "workspace. Write it relative to the root (for example "
+                        "--edit-scope 'src/**').\n", argv[i + 1]);
             }
             if (out->n_edit_scope <
                 (int)(sizeof(out->edit_scope) / sizeof(out->edit_scope[0]))) {
@@ -3632,6 +3656,8 @@ static int run_headless(struct jc_app *app, const char *prompt, int fmt)
     const char *cmd_output = NULL;/* a custom command's `output:`, or NULL */
     const char *cmd_language = NULL; /* a custom command's `language:` (M597) */
     int cmd_subtask = 0;          /* a custom command's `subtask:` flag    */
+    const char *cmd_name = NULL;  /* a custom command's name (M1260)       */
+    int cmd_shell_refused = 0;    /* refused !`lines in the expansion      */
     jc_size turn_from = 0;        /* M715: history length before this turn */
     const char *relay_task = NULL;/* M952: the leg's task, verbatim, shared by
                                    * every in-process leg (topology B)      */
@@ -3756,9 +3782,11 @@ static int run_headless(struct jc_app *app, const char *prompt, int fmt)
              * difference is nil, but any long-lived process serving many
              * prompts (the daemon's children aside) must not pin every
              * expanded command body on the session arena. */
-            jc_command_expand(c, args_raw, app->cwd, jc_app_scratch(app),
-                              project_trusted, wsroot, &expanded);
+            jc_command_expand_count(c, args_raw, app->cwd, jc_app_scratch(app),
+                                    project_trusted, wsroot, &expanded,
+                                    &cmd_shell_refused);
             prompt = expanded;
+            cmd_name = c->name;       /* M1260: the learn notice below      */
             cmd_agent = c->agent;     /* honor `agent:` frontmatter below   */
             cmd_model = c->model;     /* honor `model:` frontmatter below   */
             cmd_output = c->output;   /* honor `output:` frontmatter below  */
@@ -3852,6 +3880,21 @@ static int run_headless(struct jc_app *app, const char *prompt, int fmt)
                 prompt = ac;
             }
         }
+    }
+
+    /* M1260 (b5-b7): an untrusted project command's refused `!` lines used to
+     * exist only INSIDE the prompt the model then worked with; the operator
+     * saw nothing before the request went out. Say it once, to the operator,
+     * before the first model request. The model keeps refusal_shell_msg (the
+     * prompt text is unchanged); this line is additive. -q silences it with
+     * everything else; one line per command, however many lines were refused.
+     * A parenthetical stderr notice, the shape (resumed:) and
+     * (learn-on-stop:) use. */
+    if (cmd_shell_refused > 0 && !app->quiet) {
+        fprintf(stderr,
+                "(%s: %d shell line(s) not run: this project is not "
+                "trusted; run `jichi trust` to enable)\n",
+                cmd_name, cmd_shell_refused);
     }
 
     memset(&ctx, 0, sizeof(ctx));
@@ -3970,6 +4013,17 @@ static int run_headless(struct jc_app *app, const char *prompt, int fmt)
                 hl_attach_images(app, prompt, um);
             }
             st = jc_agent_run_turn(app, &session.history, &cb);
+        }
+        /* M1260 (b9): the scaffolded learn command's answer is the AGENT's
+         * lesson draft, and a self-learner reading the run's stderr gets no
+         * idea of what it is. The generic saved-file line is jc_agent's (it
+         * does the saving); these two learn phrases are printed HERE, where
+         * the command name is known, so the agent layer stays generic. */
+        if (cmd_subtask && st == JC_OK && cmd_name != NULL &&
+            strcmp(cmd_name, "learn") == 0) {
+            fprintf(stderr,
+                    "review it, then 'jichi learn apply'; for your own "
+                    "learning: 'jichi guide learner'\n");
         }
         jc_app_command_model_restore(app, &model_save);
         jc_app_command_agent_restore(app, &agent_save);
@@ -4371,6 +4425,7 @@ static int run_headless(struct jc_app *app, const char *prompt, int fmt)
 
     jc_session_free(&session);
     jc_sb_free(&ctx.text_hold); /* M802b: release the streamed-text hold-back */
+    jc_sb_free(&ctx.utf8_tail); /* M1065: and the jsonl UTF-8 carry (LSan: 64 B at exit) */
 
     if (ctx.broken_pipe) {
         return 0; /* downstream pipe closed normally (e.g. | head) */
@@ -5861,6 +5916,44 @@ static int trust_prompt(const struct jc_config *c)
     return line[0] == 'y' || line[0] == 'Y';
 }
 
+/* def-415 / 2026-11-28: does strictness.unreadableFence=refuse stop a run on
+ * this configuration? 1 and the reason in `out` when a fence key holds a value
+ * jichi cannot read and the level is "refuse". ONE function for the sentence:
+ * the refused run prints it and `config validate` prints it, and two renderers
+ * of one judgement drift apart. */
+static int unreadable_fence_refusal(const struct jc_config *c, char *out,
+                                    jc_size cap)
+{
+    const char *bk;
+    const char *bv;
+    int w;
+
+    if (out != NULL && cap > 0) {
+        out[0] = '\0';
+    }
+    if (c == NULL || c->strictness.unreadable_fence != 1 ||
+        (c->path_fence_unreadable[0] == '\0' &&
+         c->self_review_unreadable[0] == '\0')) {
+        return 0;
+    }
+    if (out == NULL || cap == 0) {
+        return 1;                    /* asked only WHETHER, not why */
+    }
+    bk = c->path_fence_unreadable[0] != '\0' ? "pathFence" : "selfReview";
+    bv = c->path_fence_unreadable[0] != '\0' ? c->path_fence_unreadable
+                                             : c->self_review_unreadable;
+    w = jc_snprintf(out, cap,
+                    "\"%s\" has a value jichi cannot read as true or false "
+                    "(%s), and strictness.unreadableFence is \"refuse\". Write "
+                    "true or false (`jichi doctor` shows the key); with "
+                    "\"warn\" the run starts with the fence on.", bk, bv);
+    if (w < 0 || w >= (int)cap) {
+        jc_snprintf(out, cap, "%s", "a fence key has a value jichi cannot "
+                    "read, and strictness.unreadableFence is \"refuse\"");
+    }
+    return 1;
+}
+
 /* `jichi trust [path]` / `jichi untrust [path]`. Without a path: the project
  * config the implicit discovery merges here (local/config.json, else
  * .jichi/config.json). */
@@ -7244,6 +7337,27 @@ static int setup_menu(struct jc_term *t, const char *const *opts, int n,
      * role menu (which does not use this helper) prompts "choice [1]:". So
      * three of the four menus in the wizard silently chose for you. `dflt` is a
      * 0-based index into opts[]; the numbers on screen are 1-based. */
+    if (dflt < 0) {
+        /* F39/F40 (the operator's decision of 2026-11-28): a question with
+         * NO default. "Press Enter to take the default" makes every default a
+         * recommendation, and at the provider and at the model the wizard has
+         * none to make. Enter is not an answer here: the question is asked
+         * again. -1 is returned only when the input ends. */
+        for (;;) {
+            int v;
+            if (jc_term_readline(t, "  choice (no default): ", &line) != JC_READ_LINE) {
+                free(line);
+                return -1;
+            }
+            v = (line != NULL) ? atoi(line) : 0;
+            free(line);
+            line = NULL;
+            if (v >= 1 && v <= n) {
+                return v - 1;
+            }
+            printf("  no default here: type a number from 1 to %d\n", n);
+        }
+    }
     jc_snprintf(prompt, sizeof prompt, "  choice [%d]: ",
                 (dflt >= 0 && dflt < n) ? dflt + 1 : 1);
     if (jc_term_readline(t, prompt, &line) != JC_READ_LINE) {
@@ -7258,6 +7372,30 @@ static int setup_menu(struct jc_term *t, const char *const *opts, int n,
     }
     free(line);
     return r;
+}
+
+/* F41: is this endpoint on this machine? "localhost", any 127.x address, or
+ * [::1], after http:// or https://. A name that only resolves here (a line in
+ * /etc/hosts) is not recognised: the question is then asked as for any other
+ * endpoint, which is the safe side. */
+static int setup_base_is_local(const char *base)
+{
+    const char *h;
+    if (base == NULL) {
+        return 0;
+    }
+    h = strstr(base, "://");
+    h = (h != NULL) ? h + 3 : base;
+    if (strncmp(h, "localhost", 9) == 0) {
+        return h[9] == '\0' || h[9] == ':' || h[9] == '/';
+    }
+    if (strncmp(h, "127.", 4) == 0) {
+        return 1;
+    }
+    if (strncmp(h, "[::1]", 5) == 0) {
+        return h[5] == '\0' || h[5] == ':' || h[5] == '/';
+    }
+    return 0;
 }
 
 /* Lightweight, offline validation pass over what the wizard just wrote: the
@@ -7436,6 +7574,12 @@ static int setup_emit(const struct jc_setup_preset *preset,
     int have_root = 0;
     int local_cfg;
     char gerr[1100];
+    /* M1257-b: does the EMITTED config record a context length? The M1257
+     * gate read `ans` instead, but the merge/inherit paths keep the existing
+     * contextLength in the written file while ans->context_length is 0 --
+     * the closing note then claims nothing is recorded while the file
+     * records 4096. Gate on the emitted JSON, not ans. */
+    int context_recorded = 0;
 
     /* D-23: the config target must stay inside the project UNLESS it is the
      * global config (~/.jichi), which is the user's own home and has no
@@ -7638,6 +7782,16 @@ static int setup_emit(const struct jc_setup_preset *preset,
             printf("  (an existing project config was merged; review it, then "
                    "`jichi trust` applies its settings)\n");
         }
+        /* M1257-b: scan the EMITTED JSON for the two member names -- the
+         * spellings apply_answers and the config loader understand; a value
+         * is present iff the quoted name is a byte substring (this is the
+         * true "recorded" state: the merge path keeps an existing
+         * contextLength even when ans recorded nothing). */
+        if (cfg.data != NULL &&
+            (strstr(cfg.data, "\"contextLength\"") != NULL ||
+             strstr(cfg.data, "\"contextLimit\"") != NULL)) {
+            context_recorded = 1;
+        }
         jc_sb_free(&cfg);
         {
             const char *suffix = "";
@@ -7785,6 +7939,25 @@ static int setup_emit(const struct jc_setup_preset *preset,
            "`jichi setup` asks your\n  endpoint which models it serves.\n");
 
     printf("\nDone. Next steps:\n");
+    /* M1257: the shared closing says so when the EMITTED config carries NO
+     * context length -- the gate reads the emitted JSON (context_recorded,
+     * scanned before cfg is freed), not `ans`: the merge path (M1257-b)
+     * keeps an existing contextLength in the written file while
+     * ans->context_length is 0, and gating on ans then printed the note
+     * beside a file that recorded 4096 -- the false positive the merge
+     * regression cell pins. The flag-number path sets context_length and a
+     * preset's contextLimit sets context_limit, and only "nothing recorded"
+     * earns the line. Wording matches doctor's M73 warning so the two
+     * surfaces agree; the %d is JC_COMPACT_DEFAULT_LIMIT, the fallback both
+     * name (never a literal in the C). A note, not a warning: a setup that
+     * succeeds says what it left unset, it does not fail. */
+    if (!context_recorded) {
+        printf("  note: no context length recorded -- jichi assumes ~%d "
+               "tokens;\n", (int)JC_COMPACT_DEFAULT_LIMIT);
+        printf("        pass --context-length <n> or `auto`, or set "
+               "\"contextLength\"\n");
+        printf("        in the config, if the model's real window differs.\n");
+    }
     /* M326f: only advise supplying the key when it is actually missing, and
      * when it is, advise the form that PERSISTS. The bare `export` this used to
      * print unconditionally lasts one terminal, and put in ~/.bashrc it is
@@ -7798,8 +7971,20 @@ static int setup_emit(const struct jc_setup_preset *preset,
                "written to the config\n");
     }
     printf("  ./%s\n", scriptname);
-    printf("  jichi --config %s doctor   # full validation (+ network)\n",
-           cfgpath);
+    /* F43 (2026-12-02): a config where jichi finds it by itself is checked by
+     * plain `jichi doctor`, which reads what plain `jichi` reads: the global
+     * file and the project file, merged. `--config <that file>` reads the one
+     * file ALONE, so this line used to send a user whose models are in
+     * ~/.jichi to check a configuration no run of theirs uses. A config at
+     * any other path is read only with the flag, and keeps it. */
+    if (jc_setup_cfg_is_discovered(cfgpath)) {
+        printf("  jichi doctor   # full validation (+ network)\n");
+        printf("      # plain, so it reads what `jichi` reads here: the global "
+               "and\n      # the project file\n");
+    } else {
+        printf("  jichi --config %s doctor   # full validation (+ network)\n",
+               cfgpath);
+    }
     return 0;
 }
 
@@ -7977,9 +8162,14 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
      * not chosen a vendor yet. The vendor-neutral option leads now, the two
      * named vendors follow in alphabetical order, and no model id is
      * pre-filled: the wizard asks the endpoint what it serves instead. */
+    /* A (the operator's decision of 2026-11-28): the wizard asks which
+     * PROTOCOL the endpoint speaks, not which company it belongs to. jichi
+     * has two wire dialects and names no vendor as a choice; the address is
+     * always typed. Until then the third entry was "openai", a company, and
+     * the second, "anthropic", went to that company's host by itself. */
     static const char *const PROVS[] = {
-        "any OpenAI-compatible endpoint (a local server, a gateway, ...)",
-        "anthropic", "openai"
+        "OpenAI-compatible (LM Studio, llama.cpp, Ollama, vLLM, most gateways)",
+        "Anthropic Messages"
     };
     static const char *const LANGS[] = {
         "default", "c-cli", "python-cli", "zig-cli", "godot",
@@ -7995,6 +8185,7 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
     const char *tree_root = NULL;   /* M326p: existing-tree's path, if asked */
     int np = jc_setup_preset_count();
     int i;
+    int local_ep = 0;   /* F41: the endpoint is on this machine */
     char *line = NULL;
 
     /* M326j: two questions, because they ARE two questions -- the source has
@@ -8238,15 +8429,31 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
         ans->context_length = pre_ctx;
     }
 
-    printf("\nModel provider:\n");
-    i = setup_menu(t, PROVS, 3, 1);
-    /* Option 0 is OpenAI-compatible-by-wire, which is what a local server, an
-     * institutional gateway and most third-party endpoints speak. */
+    printf("\nWhich protocol does your endpoint speak?\n");
+    /* F39: no default. Until 2026-11-28 the default was index 1, "anthropic":
+     * Enter chose a priced vendor and the listing below then asked that
+     * vendor's server. jichi chooses no provider (M709). */
+    i = setup_menu(t, PROVS, 2, -1);
+    if (i < 0) return -1;
+    /* "provider" in the config is the wire dialect (docs/CONFIG_TUTORIAL.md
+     * section 0a): "openai" is the OpenAI HTTP protocol, which a local server,
+     * an institutional gateway and most other endpoints speak. */
     ans->provider = (i == 1) ? "anthropic" : "openai";
-    if (i == 0) {
-        ans->api_base = setup_line(t, a, "apiBase URL",
-                                   "http://localhost:1234/v1");
-        if (ans->api_base == NULL) return -1;
+    /* The address is always typed: there is no address behind Enter, because
+     * an address is a recommendation of whose server to call. The examples
+     * are servers on the user's own machine. */
+    printf("\n  Where is the endpoint? A server on your own machine, for example:\n"
+           "    LM Studio                 http://localhost:1234/v1\n"
+           "    llama.cpp (llama-server)  http://localhost:8080/v1\n"
+           "    Ollama                    http://localhost:11434/v1\n"
+           "  or the address of a gateway you have access to.\n");
+    for (;;) {
+        ans->api_base = setup_line(t, a, "apiBase", "");
+        if (ans->api_base == NULL) return -1;       /* the input ended */
+        if (ans->api_base[0] != '\0') {
+            break;
+        }
+        printf("  no default here: type the address\n");
     }
     /* ASK THE ENDPOINT WHAT IT SERVES, rather than suggesting an id. A pre-filled
      * model id is a recommendation the program is in no position to make: it does
@@ -8257,8 +8464,7 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
      * free-text prompt with NO default, because "type the id you want" is a
      * worse experience than a menu and a far better one than a wrong guess. */
     {
-        const char *probe_base = (ans->api_base != NULL && ans->api_base[0] != '\0')
-            ? ans->api_base : jc_config_default_base(ans->provider);
+        const char *probe_base = ans->api_base;   /* A: always typed */
         struct jc_vec ids;
         const char *chosen = NULL;
         jc_vec_init(&ids, sizeof(char *));
@@ -8276,7 +8482,18 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
                     }
                     opts[ids.len] = "(none of these -- type an id myself)";
                     printf("\nModels this endpoint serves:\n");
-                    k = (jc_size)setup_menu(t, opts, (int)ids.len + 1, 1);
+                    {
+                        /* F40: no default. The default was "entry 2", which
+                         * is whatever the endpoint lists second -- on the
+                         * machine where this was measured, an embedding
+                         * model. */
+                        int mk = setup_menu(t, opts, (int)ids.len + 1, -1);
+                        if (mk < 0) {
+                            jc_http_global_cleanup();
+                            return -1;
+                        }
+                        k = (jc_size)mk;
+                    }
                     if (k < ids.len) {
                         chosen = opts[k];
                     }
@@ -8296,15 +8513,31 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
      * holding an sk-... pasted it -- producing a config that could never work,
      * with the key echoed and written to disk. Say what is wanted, then refuse
      * anything a shell could not export and re-ask. */
-    printf("\n  Your key is never stored in the config: jichi reads it at run "
-           "time from an\n  environment variable. Enter that variable's NAME "
-           "(not the key).\n");
+    /* F41 (the operator's decision of 2026-11-28): an endpoint on THIS
+     * machine usually needs no key, and the default must not name one. Until
+     * then Enter wrote "apiKeyEnv": "JICHI_API_KEY" for a local server, and
+     * with that variable set every request to it carried the key. Enter is
+     * "none" here; a name can still be typed. */
+    local_ep = setup_base_is_local(ans->api_base);
+    if (local_ep) {
+        printf("\n  This endpoint is on this machine. A local server usually "
+               "needs no key:\n  press Enter for none, or enter the NAME of the "
+               "environment variable\n  that holds one (not the key).\n");
+    } else {
+        printf("\n  Your key is never stored in the config: jichi reads it at "
+               "run time from an\n  environment variable. Enter that variable's "
+               "NAME (not the key).\n");
+    }
     for (;;) {
         ans->api_key_env = setup_line(t, a,
-            "name of the env var holding your API key",
-            strcmp(ans->provider, "anthropic") == 0 ? "ANTHROPIC_API_KEY"
-                                                     : "JICHI_API_KEY");
+            local_ep ? "name of the env var holding a key (Enter = none)"
+                     : "name of the env var holding your API key",
+            local_ep ? "" : "JICHI_API_KEY");
         if (ans->api_key_env == NULL) return -1;   /* EOF / Ctrl-C */
+        if (local_ep && ans->api_key_env[0] == '\0') {
+            ans->api_key_env = NULL;               /* none: nothing is written */
+            break;
+        }
         if (jc_envvar_name_valid(ans->api_key_env)) {
             break;
         }
@@ -8314,7 +8547,9 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
      * written to a 0600 file the generated start script loads (M326e). The
      * outcome is recorded (M326f) so the closing checklist and next-steps stop
      * telling the user to export a key the wizard just stored. */
-    ans->key_state = setup_offer_key_file(t, ans->api_key_env);
+    if (ans->api_key_env != NULL) {
+        ans->key_state = setup_offer_key_file(t, ans->api_key_env);
+    }
 
     /* M1200 (G5, wave 2): the context-length ask. The endpoint's published
      * figure is a HINT beside the prompt, never the answer by default-
@@ -8338,9 +8573,7 @@ static int setup_interactive(struct jc_term *t, struct jc_arena *a,
         char *key = NULL;
         int key_owned = 0;
         long lim = 0;
-        const char *figbase = (ans->api_base != NULL &&
-                               ans->api_base[0] != '\0')
-            ? ans->api_base : jc_config_default_base(ans->provider);
+        const char *figbase = ans->api_base;      /* A: always typed */
 
         if (ans->api_key_env != NULL) {
             const char *k = getenv(ans->api_key_env);
@@ -8629,6 +8862,12 @@ static int setup_import(struct cli_args *args, struct jc_arena *arena)
     char gerr[1100];
     char global_target[1024];
 
+    /* The operator's decision of 2026-11-28 (docs/DEFERRED.md, def-424): the
+     * conversion goes, this front end with jichi-convert. One release says
+     * so; the next removes it. */
+    fprintf(stderr, "note: setup --import is deprecated and will be removed in "
+                    "a later release, with jichi-convert. Set jichi up with "
+                    "`jichi setup`; docs/CONFIG_TUTORIAL.md shows each key.\n");
     if (jc_read_file(args->setup_import, &text, NULL, arena) != JC_OK) {
         fprintf(stderr, "setup: could not read '%s'\n", args->setup_import);
         return 1;
@@ -9202,6 +9441,21 @@ static int run_setup(struct cli_args *args, struct jc_arena *arena)
                     args->setup_preset);
             return 2;
         }
+        if (!args->setup_from_global && args->setup_provider != NULL &&
+            args->model_override != NULL &&
+            (args->setup_api_base == NULL || args->setup_api_base[0] == '\0')) {
+            /* 2026-11-28: jichi supplies no company's address, so the flag
+             * form must be given one. It used to write an entry without
+             * "apiBase", which then went to the named vendor's own host. */
+            fprintf(stderr,
+                "setup: --api-base is required: jichi names no company's "
+                "address. Give the endpoint, for example\n"
+                "  jichi setup --preset developer --provider openai \\\n"
+                "    --api-base http://localhost:1234/v1 --model <id>\n"
+                "(LM Studio; llama-server is usually :8080/v1, Ollama "
+                ":11434/v1), or your gateway's address.\n");
+            return 2;
+        }
         if (!args->setup_from_global &&
             (args->setup_provider == NULL || args->model_override == NULL)) {
             fprintf(stderr,
@@ -9450,7 +9704,7 @@ static int run_setup(struct cli_args *args, struct jc_arena *arena)
              * API key" was the third nag in a row at someone who had just
              * stored one. It is a next step, so it goes in that list, and it
              * only mentions the key when the key is actually missing. */
-            if (ans.key_state == JC_SETUP_KEY_NONE) {
+            if (ans.key_state == JC_SETUP_KEY_NONE && ans.api_key_env != NULL) {
                 printf("  jichi setup --advisor      # once the key is set: "
                        "AI-tailored recommendations\n");
             } else {
@@ -10016,7 +10270,7 @@ static int run_describe(int json)
     describe_named(arr, "status", "resolved model/mode/config (--output json)",
                    0, 0);
     describe_named(arr, "config",
-                   "path|show|validate the resolved config "
+                   "path|show|validate|origin the resolved config "
                    "(+ set/telemetry when configEditable)", 0, 0);
     describe_named(arr, "describe", "this interface-contract dump", 0, 0);
     describe_named(arr, "setup", "guided/flag-driven project setup + --import",
@@ -11203,7 +11457,7 @@ static int run_guide(struct jc_app *app, const char *topic)
         jc_sb_free(&sb);
         return 2;
     }
-    jc_sb_init(&sb);
+    jc_sb_free(&sb); /* the topic list; free leaves it empty, as init does */
     jc_guide_append_topic(&sb, topic);
     fputs(sb.data, stdout);
     jc_sb_free(&sb);
@@ -14937,6 +15191,13 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
         }
     }
 
+    /* G2: a project file in a parent directory is not read from here. */
+    if (app->config.parent_project_config[0] != '\0') {
+        jc_doctor_add(&d, JC_DOC_WARN,
+                      "a parent directory's project config is not read from here",
+                      app->config.parent_project_config);
+    }
+
     /* Config sources (which file(s) were loaded / merged). M709: "built-in
      * defaults" is not a config, and reporting it green told a first-time user
      * their setup was fine when jichi had nothing to call. */
@@ -14976,13 +15237,23 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
     n = jc_config_model_count(&app->config);
     if (n == 0) {
         jc_doctor_add(&d, JC_DOC_FAIL, "no models configured",
-            "run jichi-convert on a Continue config, or create ~/.jichi");
+            "run `jichi setup`, or create ~/.jichi");
     } else {
-        jc_snprintf(detail, sizeof(detail), "%d model(s); active: %s (%s)", n,
-                    app->config.model.name != NULL ? app->config.model.name
-                                                   : "?",
-                    app->config.model.model != NULL ? app->config.model.model
-                                                    : "?");
+        if (jc_config_named_model_count(&app->config) == 0) {
+            /* F44: the built-in configuration's one empty entry is a slot,
+             * not a model; "1 model(s); active: ? (?)" described a model that
+             * does not exist. Only the wording of this row changes: every row
+             * below still runs, the failing "no model is configured" among
+             * them. */
+            jc_snprintf(detail, sizeof(detail), "0 model(s)");
+        } else {
+            jc_snprintf(detail, sizeof(detail), "%d model(s); active: %s (%s)",
+                        n,
+                        app->config.model.name != NULL ? app->config.model.name
+                                                       : "?",
+                        app->config.model.model != NULL
+                            ? app->config.model.model : "?");
+        }
         jc_doctor_add(&d, JC_DOC_OK, "configuration loaded", detail);
 
         /* M1006-a: the dirty-tree dispatch guard's EFFECTIVE mode, printed in
@@ -15135,12 +15406,6 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
                 if (am->api_key_literal) {
                     jc_snprintf(detail, sizeof(detail), "from the config's "
                                 "literal \"apiKey\", sent to %s", base);
-                } else if (am->api_key_convention) {
-                    jc_snprintf(detail, sizeof(detail), "from $%s (the %s "
-                                "convention), sent only to %s",
-                                vend_env != NULL ? vend_env : "?",
-                                am->provider != NULL ? am->provider : "?",
-                                base);
                 } else if (am->api_key_env != NULL) {
                     jc_snprintf(detail, sizeof(detail), "from $%s "
                                 "(apiKeyEnv), sent to %s", am->api_key_env,
@@ -15153,10 +15418,11 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
             } else if (am->api_key_env == NULL && vend_val != NULL &&
                        vend_val[0] != '\0') {
                 jc_snprintf(detail, sizeof(detail), "$%s is set but not sent: "
-                            "a vendor's key goes only to that vendor's own "
-                            "endpoint, and this one is %s. Add \"apiKeyEnv\": "
-                            "\"%s\" to the entry if this server should receive "
-                            "it; a keyless local server needs nothing.",
+                            "jichi takes no key by convention, only the "
+                            "variable an entry names. This entry's endpoint is "
+                            "%s. Add \"apiKeyEnv\": \"%s\" to the entry if "
+                            "this server should receive it; a keyless local "
+                            "server needs nothing.",
                             vend_env, base, vend_env);
                 jc_doctor_add(&d, JC_DOC_WARN,
                               "no API key for the active model", detail);
@@ -15178,8 +15444,7 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
                 }
             }
             if (named_vendor != NULL &&
-                jc_config_convention_key_env(named_vendor, am->api_base) ==
-                    NULL) {
+                !jc_config_is_vendor_endpoint(named_vendor, am->api_base)) {
                 jc_snprintf(detail, sizeof(detail), "apiKeyEnv sends $%s to %s, "
                             "which is not %s -- make sure that variable holds "
                             "this server's key and not your %s one. "
@@ -16215,6 +16480,29 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
     }
 #endif
 
+    /* SV:0248 C2 (M1254, B1-B4): a doctor run that did not pass --live checked
+     * the id, the window and the pricing -- never the model. State the absence
+     * and name both ways to close it: the in-run check_model tool (M1198)
+     * and the opt-in live probe (--live, M167). An OK, not a WARN: not
+     * passing --live is a choice, not a problem, and the exit code counts
+     * FAILs only, so it must stay 0 for an otherwise-clean config.
+     * M1256 (R:a12b4743): the note's B3 premise (n == 0) was unreachable --
+     * the loader materialises a placeholder model -- so the gate reuses the
+     * M709 FAIL's own named-model test (main.c:15111): beside that FAIL the
+     * line would name a model that does not exist. */
+    if (!live && n > 0 && app->config.model.model != NULL &&
+        app->config.model.model[0] != '\0') {
+        struct jc_model_cfg *m = jc_config_model_at(&app->config,
+                                                    app->config.active);
+        jc_snprintf(detail, sizeof(detail),
+                    "%s was not checked live (this run did not pass --live) "
+                    "-- the checks above are offline: the id, the window, the "
+                    "pricing. Ask the model one question with the check_model "
+                    "tool, or run `jichi doctor --live` from the shell",
+                    m != NULL && m->model != NULL ? m->model : "?");
+        jc_doctor_add(&d, JC_DOC_OK, "the model was not checked live", detail);
+    }
+
     /* Role coverage (embed/rerank gate semantic search; others fall back). */
     if (n > 0) {
         int embed = jc_config_find_by_role(&app->config, JC_ROLE_EMBED);
@@ -16465,7 +16753,10 @@ static int run_doctor(struct jc_app *app, int json, int unattended, int live)
     }
 
     /* Path-containment fence (M24). */
-    if (app->config.path_fence_unreadable[0] != '\0') {
+    /* The line says ON only when the fence IS on: it is read from the field
+     * the tools consult, not inferred from the note about the value. */
+    if (app->config.path_fence_unreadable[0] != '\0' &&
+        app->config.path_fence == 1) {
         jc_doctor_add(&d, JC_DOC_FAIL,
                       "path fence ON: pathFence has a value jichi cannot read",
                       "an unreadable value on a fence key closes the fence in "
@@ -17467,8 +17758,12 @@ static int run_models(struct jc_app *app)
     int n = jc_config_model_count(&app->config);
     int i;
 
-    if (n == 0) {
-        printf("(no models configured)\n");
+    if (n == 0 || jc_config_named_model_count(&app->config) == 0) {
+        /* F44 (2026-12-02): the built-in configuration's one empty entry used
+         * to be listed here as "* 1) (unnamed) ? [UNREACHABLE]", after a
+         * reachability probe of an address it does not have. */
+        printf("No model is configured.\n  %s\n",
+               jc_config_no_model_advice_cfg(&app->config));
         return 0;
     }
     printf("Configured models (* = active):\n");
@@ -17483,7 +17778,7 @@ static int run_models(struct jc_app *app)
                m->model != NULL ? m->model : "?",
                up ? "[reachable]" : "[UNREACHABLE]");
         printf("       %s  roles=%s%s%s\n",
-               m->api_base != NULL ? m->api_base : "(default)", roles,
+               m->api_base != NULL ? m->api_base : "(no apiBase)", roles,
                m->fallback != NULL ? "  fallback=" : "",
                m->fallback != NULL ? m->fallback : "");
     }
@@ -18217,7 +18512,7 @@ static int run_daemon(struct jc_app *app, struct cli_args *args)
                 crc = run_headless(app, req.prompt, req.fmt);
                 fflush(stdout);
                 fflush(stderr);
-                _exit(crc == 0 ? 0 : 1);
+                JC_CHILD_EXIT(crc == 0 ? 0 : 1);
             }
             /* Parent: hand the connection to the child and track the worker. */
             close(connfd);
@@ -18551,13 +18846,17 @@ static int run_control(const struct cli_args *args)
     close(fd);
     if (used == 0) {
         /* M823 (N5): the connect and the write both succeeded above (a failed
-         * connect/send already returned 1), so the command WAS delivered -- it is
-         * queued for the next tool boundary, which this wait did not reach. Exit
-         * 3, distinct from the 1 that means "not delivered", so a supervisor
-         * script can tell "wait and re-check" from "the run is gone". */
+         * connect/send already returned 1), so the command WAS sent -- it
+         * waits for the run's next tool boundary, which this wait did not
+         * reach. Exit 3, distinct from the 1 that means "not delivered", so a
+         * supervisor script can tell "wait and re-check" from "the run is
+         * gone". F38 (the operator's word of 2026-11-28): the sentence said
+         * "delivered and is queued", which this client cannot know -- the
+         * run has not answered, and a run that ends first refuses a note. */
         fprintf(stderr, "error: no reply within the wait (the run may be inside "
-                        "a long model call; the command was delivered and is "
-                        "queued for the next tool boundary) [exit 3]\n");
+                        "a long model call; the command was sent and is not yet "
+                        "answered: the run serves it at its next tool boundary, "
+                        "and refuses a note if it ends first) [exit 3]\n");
         return 3;
     }
     reply[used] = '\0';
@@ -19320,6 +19619,21 @@ int main(int argc, char **argv)
                             "lite profile (--no-lite or \"lowResource\": "
                             "false to disable)\n", auto_mb);
         }
+        /* G2 (the operator's decision of 2026-11-28): jichi reads a project
+         * file from the current directory only. Started in a subdirectory of
+         * a project, it used the global file alone and said nothing (report
+         * 15, case C7b). One line; `doctor` and `config` say it themselves,
+         * and `setup`/`init` are how a new project is made here on purpose. */
+        if (app.config.parent_project_config[0] != '\0' && !args.quiet &&
+            !(args.npos > 0 && (strcmp(args.pos[0], "doctor") == 0 ||
+                                strcmp(args.pos[0], "config") == 0 ||
+                                strcmp(args.pos[0], "setup") == 0 ||
+                                strcmp(args.pos[0], "init") == 0))) {
+            fprintf(stderr, "[jichi] no project config in this directory. A "
+                    "parent directory has one, %s, and it is NOT read from "
+                    "here -- start jichi in that directory to use it\n",
+                    app.config.parent_project_config);
+        }
         /* M851 (CFG-1): an untrusted project config. The TUI asks once; every
          * other front-end runs untrusted and says so in one line -- never
          * silent (the decision of 2026-10-01). `trust`, `untrust` and `doctor`
@@ -19619,7 +19933,6 @@ int main(int argc, char **argv)
             "No model is configured, so jichi cannot call one yet.\n"
             "  jichi setup              guided setup -- it asks which "
             "provider and model YOU want\n"
-            "  jichi setup --import <f> import a config you already have\n"
             "  jichi doctor             what is missing, line by line\n"
             "Any OpenAI-compatible endpoint works, including a server on your "
             "own machine\n(LM Studio, llama.cpp, Ollama) and an institutional "
@@ -20046,6 +20359,22 @@ int main(int argc, char **argv)
              * config overlaid the global). */
             printf("%s\n", app.config.config_sources[0] != '\0'
                    ? app.config.config_sources : "built-in defaults");
+        } else if (strcmp(sub, "origin") == 0) {
+            /* The operator's decision of 2026-11-28: which value of a key is
+             * in effect, and which file it comes from. Read-only, like path;
+             * the walk lives beside the loader (jc_config_origins). */
+            struct jc_sb ob;
+            jc_sb_init(&ob);
+            if (jc_config_origins(args.config_path,
+                                  args.npos > 2 ? args.pos[2] : NULL,
+                                  &ob, arena) == JC_OK && ob.data != NULL) {
+                fputs(ob.data, stdout);
+            } else {
+                fprintf(stderr, "config origin: could not read the "
+                        "configuration files\n");
+                rc = 1;
+            }
+            jc_sb_free(&ob);
         } else if (strcmp(sub, "validate") == 0) {
             /* Reaching here means it parsed: main exits 1 on a malformed or
              * missing config before any subcommand dispatch.
@@ -20055,7 +20384,9 @@ int main(int argc, char **argv)
              * printed OK and exit 0 while doctor failed it -- a statement about
              * a config the program refuses. So validate fails, with doctor's
              * own sentence, for exactly what jichi refuses to run with: no model
-             * id, and (M718) a named model with no wire dialect. Nothing else:
+             * id, (M718) a named model with no wire dialect, and (2026-11-28) a
+             * fence key jichi cannot read under strictness.unreadableFence=
+             * refuse. Nothing else:
              * doctor's WARNINGS stay doctor's, because two renderers of one
              * judgement drift apart -- tests/smoke/validate_runs.sh holds both
              * sides of that line. */
@@ -20070,6 +20401,15 @@ int main(int argc, char **argv)
             } else if (jc_config_provider_problem(&app.config.model, why,
                                                   sizeof(why))) {
                 printf("x %s\n    %s\n", src, why);
+                rc = 1;
+            } else if (unreadable_fence_refusal(&app.config, why, sizeof(why))) {
+                /* The operator's decision of 2026-11-28: under
+                 * strictness.unreadableFence=refuse a run on this file does
+                 * not start, so an OK here would be a statement about a
+                 * config the program refuses -- M719's case, a third time.
+                 * The sentence is the refusal's own (one function writes
+                 * both). Under "warn" the run starts and validate passes. */
+                printf("x %s\n    a run on it does not start: %s\n", src, why);
                 rc = 1;
             } else {
                 printf("OK: %s\n", src);
@@ -20126,9 +20466,9 @@ int main(int argc, char **argv)
                 rc = 1;
             }
         } else {
-            fprintf(stderr, "usage: config [path|show|validate"
+            fprintf(stderr, "usage: config [path|show|validate|origin [key]"
                     "|set <key> <value>|telemetry <level>]\n");
-            fprintf(stderr, "  path|show|validate are read-only; "
+            fprintf(stderr, "  path|show|validate|origin are read-only; "
                     "set/telemetry need configEditable\n");
             rc = 1;
         }
@@ -21211,6 +21551,28 @@ int main(int argc, char **argv)
             return 2;
         }
 
+        /* F42 (2026-12-02): NO model at all, in a run that exists only to
+         * call one. The startup check above refuses an entry that NAMES a
+         * model and cannot reach it; a configuration that names none was not
+         * refused anywhere before the turn, which said why in the log. Under
+         * -q the log is closed: what reached the user was the name of a status
+         * code, "error: invalid argument", exit 1. A prompt given with -p is
+         * always sent to the model (a slash word that is no installed command
+         * is sent as text), so nothing a -p run does can succeed without one.
+         * Refused here: one sentence, exit 2, before the run takes its lease.
+         * HERE and not beside the check above, because the usage refusals
+         * between the two come first: `--agent` on a plain -p run is wrong
+         * whatever the configuration holds, and its driver proves that on an
+         * empty one. Only -p: the TUI and the subcommands start without a
+         * model. */
+        if (args.print_prompt != NULL &&
+            (app.config.model.model == NULL ||
+             app.config.model.model[0] == '\0')) {
+            fprintf(stderr, "error: no model is configured -- %s\n",
+                    jc_config_no_model_advice_cfg(&app.config));
+            return 2;
+        }
+
         /* M431e: take the per-workspace run lease HERE, immediately before the work
          * begins -- not where the envelope arms. The envelope is configured well
          * before dispatch, and several paths between the two return early (a missing
@@ -21266,7 +21628,22 @@ int main(int argc, char **argv)
             lease_mode_used = lmode;
         }
 
-        if (wf_mode) {
+        if (unreadable_fence_refusal(&app.config, NULL, 0)) {
+            /* def-415, point 2 of the decision of 2026-11-17: under
+             * strictness.unreadableFence=refuse a run does not begin on a
+             * configuration whose fence key holds a value jichi cannot read.
+             * The reading is strict already (the fence would be on); this is
+             * for the operator who does not want a run on a config its writer
+             * did not mean. Here, and not at load time: doctor, the config
+             * verbs and trust must still run, to explain and to repair. */
+            char rsent[400];
+            (void)unreadable_fence_refusal(&app.config, rsent, sizeof rsent);
+            fprintf(stderr, "[jichi error] not started: %s\n", rsent);
+            /* The event is written although no run begins: a drive in refuse
+             * must be able to count how often it was stopped. */
+            jc_app_telem_config_fences(&app, "refuse");
+            exit_code = 2;
+        } else if (wf_mode) {
             /* Deterministic multi-agent pipeline (M101), warm app + subagents. */
             exit_code = run_workflow(&app, args.npos > 1 ? args.pos[1] : NULL);
         } else if (attempt_mode) {
@@ -21419,6 +21796,11 @@ int main(int argc, char **argv)
         }
     }
 
+    /* F38: before the log is closed, say which operator notes this run
+     * accepted and never applied. */
+    if (control_open) {
+        jc_control_report_unapplied(&app, &ctl);
+    }
     if (telem_active) {
         jc_eventlog_close(&telemetry);
         app.telemetry = NULL;
@@ -21446,7 +21828,7 @@ int main(int argc, char **argv)
      * directories crashed sessions leave behind -- the eviction is part of the
      * feature, because M338 had to go back and add it for preserved states. */
     jc_toolout_cleanup(&app);
-    jc_bg_mgr_free(&bgmgr);        /* SIGTERM/KILL + reap background procs */
+    jc_bg_mgr_free(&bgmgr, stderr); /* M1259 (C5): names the jobs it ends */
     jc_lsp_manager_shutdown(&lsp);
     jc_snapshot_manager_shutdown(&snaps);
     /* M694: was five hand-copied frees, which is exactly the matrix this

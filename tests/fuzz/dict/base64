@@ -1,0 +1,9 @@
+# words of the format the base64 target parses, one per line
+=
+==
++
+/
+-
+_
+\n
+AAAA

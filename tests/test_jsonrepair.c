@@ -51,6 +51,11 @@ void test_jsonrepair(void)
 
     /* Single quotes, only when no double quote exists anywhere. */
     ok_case("{'path': 'a.c'}", "{\"path\": \"a.c\"}");
+    /* An escaped apostrophe is CONTENT: it must stay a quote, not become a
+     * delimiter. */
+    ok_case("{'msg': 'it\\'s'}", "{\"msg\": \"it's\"}");
+    ok_case("{'a': 'x\\'y'}", "{\"a\": \"x'y\"}");
+    ok_case("{'a': 'b\\\\' , 'c': 1}", "{\"a\": \"b\\\\\" , \"c\": 1}");
     /* Mixed quotes are ambiguous: refuse. */
     null_case("{'path': \"a.c'}");
 

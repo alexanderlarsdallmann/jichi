@@ -95,6 +95,7 @@ make clean
 | `make SIZE=1` | size-optimized: `-Os` + section GC + stripped (low-resource targets) |
 | `make SIZE=1 LTO=1` | + link-time optimization (smallest binary) |
 | `make NOFORK=1` | a **measuring** build that creates no process: `fork()` and `popen()` refuse with `ENOSYS`, so a feature that needs a process fails where it would on a system without `fork` (M769; [the measurement](analysis/2026-09-25-a-fork-free-jichi.md)). `make clean` before and after |
+| `make COV=1` | a **measuring** build that counts which lines and branches run; use it through `make cov` ([below](#what-the-tests-reach-make-cov)) |
 | `make ci` | the full gate: gcc + clang builds, ASan/UBSan, valgrind, smoke, e2e. **Nine clean rebuilds*, so pass `-j`: the target itself carries none, and `$(MAKE)` propagates `MAKEFLAGS`, so `make -j$(nproc) ci` parallelises each sub-build while leaving `smoke` and `e2e` serial (single recipe lines) — which is what you want, since their PTY deadlines assume a quiet box. Measured **10m34s at `-j12`** on WSL2 / 12 cores (M475); the older "~2–3 min on real hardware" cannot have been a serial figure. On a small or loaded VM, run it as `JC_SMOKE_TIMEOUT_MULT=3 make ci` — the smoke tier's PTY deadlines assume a quiet box, and the multiplier is the designed lever (the Pi-class boards run 19–28; see LOW_MEMORY.md). Verify by **exit code**, never by grepping the output: the runner prefixes its failure replays, and a `grep -c '^not ok'` pipe read green over a driver that had been red for thirteen milestones (M368) |
 
 #### Two knobs for a slow or remote target (M466)
@@ -116,6 +117,93 @@ Both compose with `JC_SMOKE_TIMEOUT_MULT`. The rigs additionally take **`--dirty
 instead of `git archive HEAD` — without it, verifying a portability fix on the platform
 that found it requires committing the fix untested. A `--dirty` row stamps *NOT a
 commit* in its results file.
+
+#### What the tests reach: `make cov`
+
+```sh
+make cov          # build everything with COV=1 from clean, run the unit suite, print the report
+make cov-report   # print the report again from the data that is there
+make cov-clean    # remove the coverage files only (make clean removes them too)
+```
+
+The report gives, per directory of `src/` and in total, the lines that ran and the branches
+that were taken at least once, each with its count: "36.8 %" always stands beside "of 74,069".
+Its first lines name what ran, the compiler and the commit, because a coverage number without
+those three cannot be compared with any other. At 0.15.0, with gcc 15.2.0, the **unit suite**
+executes 36.8 % of the 74,069 lines of `src/` and takes 33 % of its 60,460 branches. Two runs
+on one machine differed by one line and two branches (27,272 and 27,273 lines; 19,920 and
+19,922 branches): a few tests depend on timing, so read the last digit as noise.
+
+Three things to know before reading the number:
+
+- **It is the unit suite's, not the project's.** The smoke tier drives the real programs through
+  hundreds of scenarios and reaches much that the unit suite does not: `src/main.c` and most of
+  the harness's verbs have no line executed here, and are tested there. The smoke tier has not
+  been measured this way.
+- **Every compiled file is in the denominator**, also one that never ran. A report made from the
+  files that wrote data leaves those out and looks better than the truth; the first hand-made
+  measurement of this tree did that, and also counted its lines twice. `make cov` checks its own
+  report script on a three-file fixture before every run (`tests/cov/selftest.sh`), and builds
+  `all` as well as `test` so that no file goes uncompiled.
+- **A line that ran is not a line that was checked.** Coverage shows what no test reaches. It
+  cannot show that a test looks at the right thing: for that, each check is seen failing without
+  what it guards ([`TEST_INTEGRITY.md`](TEST_INTEGRITY.md)).
+
+It is not a stage of `make ci`. The gate gives a verdict on a commit; this gives a number to
+look at. It needs gcc 9 or later: its `gcov` must be able to print to standard output.
+
+#### What the unit suite and the smoke tier reach together: `make cov-smoke`
+
+```sh
+make cov-smoke            # COV=1 from clean, the unit suite, then the whole smoke tier, then the report
+make cov-smoke FAULT=1    # the same on a FAULT=1 build, where the error-path drivers run
+```
+
+`make cov` measures the unit suite, and the unit suite reaches almost nothing of `main.c`, the
+harness and the terminal interface. The smoke tier is what tests those. `make cov-smoke` runs
+both on one coverage build, so every process a driver starts adds to the same data, and prints
+the same report with a first line that says what ran, how the tier ended and on which build.
+Below the report it prints the unit suite's figure beside the figure for both.
+
+- **It takes the tier's time,** most of an hour on a fast machine. A coverage build is slower
+  and the drivers have deadlines, so the script multiplies them (`JC_SMOKE_TIMEOUT_MULT`, 4 if
+  you set nothing: this build's seconds over a plain build's on the bench where it was
+  measured). It is a ratio. Measure yours.
+- **A forked child's code is counted.** gcov writes a process's data when it exits normally,
+  and a forked child of jichi leaves with `_exit()`, which skips that. In a `COV=1` build such a
+  child writes its data first (`include/jc_childexit.h`). Before that, the report understated
+  the parallel child's own code and the shell fence, by 646 lines in all.
+- **With `FAULT=1`** the fault injector is compiled in, so its lines and branches are in the
+  denominator and the percentages are of a slightly larger program. The first line says so. Do
+  not compare a figure from one kind of build with one from the other.
+- **A driver that fails is named,** and the command then ends with 1. A figure from a tier
+  that was not green is not one to quote.
+- **Not counted:** what a process ran before it was ended by a signal.
+
+No coverage figure is a gate, here or anywhere in the project. A gate on a number invites the
+cheapest test that moves the number.
+
+#### What the fuzz corpora reach: `make fuzz-cov`
+
+```sh
+make fuzz-cov                             # build run_fuzz with COV=1 from clean, replay every corpus, print the table
+make fuzz-cov FUZZ_COV_FUNCTIONS=1       # also name every function never entered
+```
+
+One row per fuzz target: the lines and branches of the library that a replay of that
+target's corpus runs, then all targets together, the three targets that reach least, and
+the functions never entered in the files the corpora do enter. It measures the replay only
+(no mutation), so the same commit prints the same table.
+
+Read the small rows first. A fuzz target has no assertion of its own, so one whose fixture
+fails to build runs nothing and still reports `ok`. That happened here: two targets went
+from 471 and 484 lines to 12 each after a change elsewhere, and every gate stayed green.
+The table showed it. `tests/smoke/fuzz_cov_lint.sh` now runs this command in a throwaway
+copy and fails when a target reaches fewer than 20 lines.
+
+The script checks its own sums before it prints its last line: every target replays; all
+together reach at least as much as the best one and no more than the sum; and the total,
+counted a second way, agrees. Like `make cov` it is not a stage of `make ci`.
 
 The default build passes **no `-O` flag**. The Makefile probes the toolchain at
 configure time: `JC_HAVE_VSNPRINTF` (C99 `vsnprintf` if present, else a bundled

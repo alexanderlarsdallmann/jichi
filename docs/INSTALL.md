@@ -20,7 +20,7 @@ libc, libm, and — when present — libcurl):
 | Binary | Purpose |
 | --- | --- |
 | `jichi` | The agent itself — interactive TUI, headless `-p` mode, and an ACP server for editors. |
-| `jichi-convert` | A one-shot converter that turns a Continue `config.yaml`/`config.json` into jichi's config format. |
+| `jichi-convert` | Deprecated, removed in a later release. A one-shot converter from a Continue config into jichi's format. |
 
 ---
 

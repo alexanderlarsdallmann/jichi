@@ -6,8 +6,9 @@
 # an internal fault). A check that tests only r < 0 treats a CUT (0 <= r < cap)
 # as success: the string is truncated silently and the reader downstream gets
 # a half-value. The correct check is r < 0 || r >= cap (or an explicit bound
-# such as strlen(x) + n + 1 >= cap BEFORE the call). jc_hp_gate.c:560 is the
-# good form the Python census (route 1) misses: its < 0 clause shares its
+# such as strlen(x) + n + 1 >= cap BEFORE the call). jc_hp_gate.c:567 is the
+# good form the Python census (route 1) misses (the :560 site before wave 1's
+# include shift): its < 0 clause shares its
 # enclosing if-condition with strlen(cmd) + strlen(r->s8) + 2 >= sizeof c, so
 # the conversion IS bounded -- by a clause on the OTHER side of the < 0, one
 # the census's fixed 160-char before-window cannot see. This lint's boundary
@@ -29,9 +30,30 @@
 # that reads nothing, or misses a site the census sees (the multi-line ||
 # forms, the assigned forms), is red.
 #
-# FLOOR: 2 sole-<0 candidate sites (recorded in C2) -- the two bound-
-# exclusions; 1843 total call sites (recorded in C1). The 88 former findings
-# are fixed (M1206). Every candidate is in src/harness/.
+# FLOOR: 31 sole-<0 candidate sites (recorded in C2) -- the census NEG_ONLY
+# set, re-pinned at M1252 to the M1250 (run 0162) reviewer-fence rework's
+# line shift; the record's head was the M1246 H14 reviewer unpark (run 0159;
+# 33 candidates, 31 findings, 2 bound-exclusions), and M1250 moved 21 of the
+# 29 jc_harness_review.c sites to new lines and deleted 2 (the esc_j/esc_out
+# pair), 33 -> 31 candidates. 2217 total call sites (recorded in C1):
+# M1258 (the keep-going verb, batch G, card [109]) added the new file
+# src/harness/jc_harness_keepgoing.c with 26 jc_snprintf call sites, all in
+# the two-clause n < 0 || n >= (int)sizeof form, so they are NOT NEG_ONLY
+# and the 31-site record is unchanged except that the keep-going dispatch
+# in jc_harness_main.c shifted lines (its :3506 candidate is now :3606),
+# re-pinned at M1258 with the census oracle. P118 (F44, batch four) added one
+# non-candidate jc_snprintf site outside src/harness/ (run_doctor's "0 model(s)"
+# wording, bounded by sizeof(detail), no return check) -- 2201 -> 2202, recounted
+# with the census oracle; the 31-site NEG_ONLY record is unchanged. M1287 (the
+# mirror-fetch identity check, batch H6-mirror-identity) added 13 jc_snprintf
+# call sites in src/harness/jc_harness_mirror.c (the refspec builders, the
+# rev-parse spec, the ^main build, the accept-list path join, the update-ref
+# ref, the state/pending paths, the note-text builders, the quarantine ref) --
+# 2204 -> 2217, recounted with the census oracle (all
+# three routes agree: the lint's own awk, the Python census oracle, and a
+# separate masked awk; the old-vs-new diff of jc_harness_mirror.c shows +14
+# added / -1 removed = +13 net real additions, no line-shift artifact). Every
+# candidate is in src/harness/.
 #
 # BOUND RULE (the exclusion): a DIRECT candidate is NOT a finding when its
 # enclosing condition (the if (...) whose opening paren precedes the call and
@@ -39,30 +61,32 @@
 # lines -- sufficient in this tree) carries a size-like bound -- a >= / > /
 # <= comparison whose operand is sizeof ... or a name containing
 # cap/max/size/len -- anywhere in that condition, on EITHER side of the < 0
-# clause (jc_hp_gate.c:560's bound sits in the clause BEFORE the < 0). A
+# clause (jc_hp_gate.c:567's bound sits in the clause BEFORE the < 0). A
 # comparison is a bound when one of its two operands is size-like (the other
 # operand is walked over arithmetic and calls to its named term; sizeof
 # counts with any argument). The rule cannot silently over-drop: every
 # exclusion is printed with the bound text it matched (C3 asserts that, and
-# asserts :560 positively). The two ASSIGNED candidates
+# asserts :567 positively). The two ASSIGNED candidates
 # (jc_harness_handoff.c:154, jc_hp_gatesweep.c:1248) keep the census's
 # assigned semantics -- no truncation check on the variable up to its next
 # assignment -- and are findings; an outer pre-check like handoff's
 # err_cap > 0 guards the ARGUMENT, not the RESULT, and is not a bound.
 #
 # Checks (t_plan 5):
-#   C1 the extraction floor (M519): route-2 total call sites == 1925 (1843 at
-#      2ef85325, recounted forward as src/ grew; provenance in the t_ok). An awk
-#      that reads nothing is red.
+#   C1 the extraction floor (M519): route-2 total call sites == 2217 (1843 at
+#      2ef85325, recounted forward as src/ grew; provenance in the t_ok below,
+#      the last move being M1287's 13 fetch-identity sites in
+#      jc_harness_mirror.c, 2204 -> 2217). An awk that reads nothing is red.
 #   C2 the universe, twice: route-2 candidate file:line set == the recorded
-#      2-line residual (the two bound-exclusions; the 88 former findings
-#      fixed, M1206). Both directions: a site the census sees that the awk
-#      misses (the multi-line || forms, the assigned forms), and a phantom
+#      31-site NEG_ONLY set (29 findings, 2 bound-exclusions), re-pinned at
+#      M1252 to the M1250 line shift (record head the M1246 H14 reviewer
+#      unpark, run 0159). Both directions: a site the census sees that the
+#      awk misses (the multi-line || forms, the assigned forms), and a phantom
 #      the census does not see.
-#   C3 the exclusion rule fires: jc_hp_gate.c:560 is excluded (NOT in the
-#      finding set), and every bound-exclusion carries a demonstrable bound
-#      text (an exclusion without one is red -- the rule cannot silently
-#      over-drop).
+#   C3 the exclusion rule fires: jc_hp_gate.c:567 is excluded (NOT in the
+#      finding set; the :560 site, moved by wave 1's include line), and every
+#      bound-exclusion carries a demonstrable bound text (an exclusion without
+#      one is red -- the rule cannot silently over-drop).
 #   C4 the findings, two-sided (sprintf_lint's allowlist shape): the finding
 #      set (candidates minus bound-exclusions) == the allowlist below,
 #      file:line by file:line. A NEW finding not in the allowlist is red; a
@@ -429,20 +453,63 @@ run_classify "$SMOKE_ROOT/src" "$tmp/tot" $(cat "$tmp/srcfiles") > "$tmp/cand"
 
 # --- C1: the extraction floor (M519) -----------------------------------------
 total2=$(awk '{ s += $2 } END { printf "%d\n", s }' "$tmp/tot")
-if [ "$total2" -eq 2058 ]; then
-    t_ok "C1: route-2 total call sites == 2058 (the census figure at 2ef85325, run 0083, was 1843; W1 d2e59e02 moved three jc_snprintf sites, jc_hp_gateci.c:727/744/761, to jc_sb_append_fmt, 1846 -> 1843; M1203's repin verb jc_harness_repin.c added 67 jc_snprintf call sites, 1843 -> 1910, recounted with the census oracle; wave-2e's b20 default live-doctor site (M1203-H11, now in the M1178 assigned form) added one, 1910 -> 1911, recounted with the census oracle; M1211's push-tick refresh added 14 jc_snprintf call sites, 1911 -> 1925, recounted with the census oracle (run 0098); M1213 S1 stretch added 16 jc_snprintf call sites, 1925 -> 1941, recounted with the census oracle (run 0101); M1213 S2 stretch added 21 jc_snprintf call sites, 1941 -> 1962, recounted with the census oracle (run 0103); T2d park half added 4 jc_snprintf call sites, 1962 -> 1966, recounted with the census oracle (run 0107); T3c (this work) added 44 jc_snprintf call sites, 1966 -> 2010, recounted with the census oracle; T3c-d (run 0108) added 2 stop_path builds (the park and restart normal forms) + 1 restart default is-failed form (review finding 2), 2010 -> 2013, recounted with the census oracle; H12's park pinned-line half added 3 jc_snprintf call sites (jc_harness_park.c:173/:181/:195, the pins/pinned line builders, each the direct->= (int)sizeof checked form) + the page --park arm added 2 (jc_harness_page.c:566/:571, the touch/would-touch lines, the assigned n<0||n>=sizeof form), 2013 -> 2018, recounted with the census oracle (run 0114, baseline bb8852ae3); the jichi docs self-path fix (2026-11-25, the operator's decision) added 2 in jc_path_from_argv0 (jc_path.c:461/:463, the PATH walk's candidate builds, the assigned n>0 && n<sizeof form) and made docs_dir_for_exe's existing one assigned and checked, 2018 -> 2020, recounted with the census oracle (supervisor, base d56465e2); in REL-A, threadwork's P8 (the ledger pages: 4 sites in jc_hp_gateledger code) and R4b (the relay leg range: 1 site in main.c) added 5, 2020 -> 2025, recounted with the census oracle (supervisor, REL-A on team head d2aa30059; no new NEG_ONLY site); M1221 (threadwork's F8, the quoted cd) exported one command builder per gate runner for its unit pins, jc_hp_gateref.c and jc_hp_gatesweep.c, one jc_snprintf each, 2025 -> 2027, recounted with the census oracle (supervisor, on 6adcce21; no new NEG_ONLY site); M1221-b (the hunk audit's finding) made gref_run/gsw_run CALL that export instead of carrying the inline \"cd '%s' && %s\" join, so the two production jc_snprintf sites moved into the builder already counted above -- net -2, 2027 -> 2025, recounted with the census oracle (run 0117; the export is now the single production path); the M1224 H13 gate-red follow-up counted forward from 2025 with the census oracle: 31 new call sites, 2025 -> 2056; M1228 (this work) added 2 jc_snprintf call sites in jc_harness_checkin.c (run_cmd_get_all's 2>/dev/null command build and the C12 follow_cmd composition, both unchecked build sites -- the M1224 class), 2056 -> 2058, recounted with the census oracle (run 0129, scoped to src/ as the awk's universe; no new NEG_ONLY site, the 2-site residual is unchanged); an awk that reads nothing is red)"
+if [ "$total2" -eq 2217 ]; then
+    t_ok "C1: route-2 total call sites == 2217 (the census figure at 2ef85325, run 0083, was 1843; W1 d2e59e02 moved three jc_snprintf sites, jc_hp_gateci.c:727/744/761, to jc_sb_append_fmt, 1846 -> 1843; M1203's repin verb jc_harness_repin.c added 67 jc_snprintf call sites, 1843 -> 1910, recounted with the census oracle; wave-2e's b20 default live-doctor site (M1203-H11, now in the M1178 assigned form) added one, 1910 -> 1911, recounted with the census oracle; M1211's push-tick refresh added 14 jc_snprintf call sites, 1911 -> 1925, recounted with the census oracle (run 0098); M1213 S1 stretch added 16 jc_snprintf call sites, 1925 -> 1941, recounted with the census oracle (run 0101); M1213 S2 stretch added 21 jc_snprintf call sites, 1941 -> 1962, recounted with the census oracle (run 0103); T2d park half added 4 jc_snprintf call sites, 1962 -> 1966, recounted with the census oracle (run 0107); T3c (this work) added 44 jc_snprintf call sites, 1966 -> 2010, recounted with the census oracle; T3c-d (run 0108) added 2 stop_path builds (the park and restart normal forms) + 1 restart default is-failed form (review finding 2), 2010 -> 2013, recounted with the census oracle; H12's park pinned-line half added 3 jc_snprintf call sites (jc_harness_park.c:173/:181/:195, the pins/pinned line builders, each the direct->= (int)sizeof checked form) + the page --park arm added 2 (jc_harness_page.c:566/:571, the touch/would-touch lines, the assigned n<0||n>=sizeof form), 2013 -> 2018, recounted with the census oracle (run 0114, baseline bb8852ae3); the jichi docs self-path fix (2026-11-25, the operator's decision) added 2 in jc_path_from_argv0 (jc_path.c:461/:463, the PATH walk's candidate builds, the assigned n>0 && n<sizeof form) and made docs_dir_for_exe's existing one assigned and checked, 2018 -> 2020, recounted with the census oracle (supervisor, base d56465e2); in REL-A, threadwork's P8 (the ledger pages: 4 sites in jc_hp_gateledger code) and R4b (the relay leg range: 1 site in main.c) added 5, 2020 -> 2025, recounted with the census oracle (supervisor, REL-A on team head d2aa30059; no new NEG_ONLY site); M1221 (threadwork's F8, the quoted cd) exported one command builder per gate runner for its unit pins, jc_hp_gateref.c and jc_hp_gatesweep.c, one jc_snprintf each, 2025 -> 2027, recounted with the census oracle (supervisor, on 6adcce21; no new NEG_ONLY site); M1221-b (the hunk audit's finding) made gref_run/gsw_run CALL that export instead of carrying the inline \"cd '%s' && %s\" join, so the two production jc_snprintf sites moved into the builder already counted above -- net -2, 2027 -> 2025, recounted with the census oracle (run 0117; the export is now the single production path); the M1224 H13 gate-red follow-up counted forward from 2025 with the census oracle: 31 new call sites, 2025 -> 2056; M1228 (this work) added 2 jc_snprintf call sites in jc_harness_checkin.c (run_cmd_get_all's 2>/dev/null command build and the C12 follow_cmd composition, both unchecked build sites -- the M1224 class), 2056 -> 2058, recounted with the census oracle (run 0129, scoped to src/ as the awk's universe; no new NEG_ONLY site, the 2-site residual is unchanged); M1229-b's park-units port added 4 jc_snprintf call sites (jc_hp_parkunits.c:204/:266/:368/:370, the two unit file builders and the two output-file paths) and its U5 page line added 2 more (jc_harness_page.c:572/:605, the park_info builders in the running and would arms, the assigned n<0||n>=sizeof form), 2058 -> 2064, recounted with the census oracle (run 0133 for the 4, run 0134 for the 2 U5, scoped to src/; no new NEG_ONLY site, the 2-site residual is unchanged); M1246's H14 reviewer unpark added 101 jc_snprintf call sites, 2064 -> 2165, recounted with the census oracle (run 0159); M1250 (the reviewer-fence rework, run 0162) netted -2 jc_snprintf call sites in jc_harness_review.c, 2165 -> 2163, recounted with the census oracle (run 0163); M1254 (the doctor not-checked-live line, src/main.c run_doctor) added 1 jc_snprintf call site (bounded by sizeof(detail), no return check, no sole-<0 -- not a C2 candidate, not a C4 finding), 2163 -> 2164, recounted; P102 fix changed the count by 9 on master a12b4743, 2164 -> 2173, the lint's own extraction and the census oracle agreeing; P104 fix changed the count by 2 on master a12b4743, 2173 -> 2175, the lint's own extraction and the census oracle agreeing; M1258 (the keep-going verb, batch G, card [109]) added 26 jc_snprintf call sites in the new src/harness/jc_harness_keepgoing.c -- all in the two-clause n < 0 || n >= (int)sizeof form, so no new NEG_ONLY site, no new C4 finding, and the keep-going dispatch in jc_harness_main.c shifted lines but added no call site -- 2175 -> 2201, recounted with the census oracle; P118 (F44) added one non-candidate jc_snprintf site outside src/harness/ (run_doctor, the 0 model(s) wording, no return check), 2201 -> 2202, the lint's own extraction and the census oracle agreeing; M1266 (P138 fix, F54) added 2 jc_snprintf call sites (jc_harness_push.c's jc_hp_identity_judge_tip tip copy and jc_hp_backlog.c's identity stop-line builder, both the assigned n>=sizeof checked form), 2202 -> 2204, the lint's own extraction agreeing; M1287 (the mirror-fetch identity check, batch H6-mirror-identity) added 13 jc_snprintf call sites in src/harness/jc_harness_mirror.c (the fetch-identity code: refspec, rev-parse spec, ^main, the accept-list path join, the update-ref ref, the state/pending paths, the note-text builders, the quarantine ref), 2204 -> 2217, recounted with the census oracle (all three routes agree: the lint's own awk, the Python census oracle, and a separate masked awk; the pre/post diff of jc_harness_mirror.c shows +14 added / -1 removed = +13 net real additions, not a line-shift); an awk that reads nothing is red)"
 else
-    t_fail "C1: route-2 total call sites == $total2, expected 2058 -- the awk extraction broke (or the universe moved; recount with the census oracle before touching the floor)"
+    t_fail "C1: route-2 total call sites == $total2, expected 2217 -- the awk extraction broke (or the universe moved; recount with the census oracle before touching the floor)"
 fi
 
 # --- C2: the universe, twice ---------------------------------------------------
 awk -F '\t' '{ print $2 }' "$tmp/cand" | sort > "$tmp/cand.set"
+# The record: the census oracle's NEG_ONLY (DIRECT + ASSIGNED) file:line set,
+# re-pinned at M1252 to the M1250 (run 0162) reviewer-fence rework's line
+# shift (the record's head was the M1246 H14 reviewer unpark, run 0159, 33
+# sites: 29 in jc_harness_review.c; M1250 moved 21 of them to new lines and
+# deleted 2 -- the esc_j/esc_out pair -- net 33 -> 31), and re-pinned at M1258
+# to the keep-going verb's dispatch line shift in jc_harness_main.c (its one
+# candidate moved :3506 -> :3606; the keep-going file's 26 call sites are all
+# `n < 0 || n >= (int)sizeof` checked forms, not NEG_ONLY): 27 in
+# jc_harness_review.c, 2 in jc_hp_gateref.c (unmoved), 1 in jc_hp_gate.c --
+# now :567, the :560 site after the wave-1 include shift, unmoved -- and 1 in
+# jc_harness_main.c (now :3606, the land-approve extra line, moved by the
+# M1258 dispatch). Two of the 31 are bound-excluded (the
+# driver's own E lines), so the record is the CANDIDATE set, not the finding
+# set (C4 is the findings).
 cat > "$tmp/record90" <<'EOF'
-harness/jc_harness_main.c:3271
-harness/jc_hp_gate.c:560
+harness/jc_harness_main.c:3613
+harness/jc_harness_review.c:1055
+harness/jc_harness_review.c:1117
+harness/jc_harness_review.c:1141
+harness/jc_harness_review.c:1230
+harness/jc_harness_review.c:1378
+harness/jc_harness_review.c:1424
+harness/jc_harness_review.c:1483
+harness/jc_harness_review.c:488
+harness/jc_harness_review.c:543
+harness/jc_harness_review.c:549
+harness/jc_harness_review.c:592
+harness/jc_harness_review.c:593
+harness/jc_harness_review.c:594
+harness/jc_harness_review.c:913
+harness/jc_harness_review.c:940
+harness/jc_harness_review.c:945
+harness/jc_harness_review.c:956
+harness/jc_harness_review.c:957
+harness/jc_harness_review.c:958
+harness/jc_harness_review.c:959
+harness/jc_harness_review.c:960
+harness/jc_harness_review.c:962
+harness/jc_harness_review.c:963
+harness/jc_harness_review.c:964
+harness/jc_harness_review.c:966
+harness/jc_harness_review.c:967
+harness/jc_harness_review.c:969
+harness/jc_hp_gate.c:564
+harness/jc_hp_gateref.c:2353
+harness/jc_hp_gateref.c:2366
 EOF
 # the heredoc's last line may lack a trailing newline; make both sets newline-
-# terminated so the counts and the comm both see 2 lines
+# terminated so the counts and the comm both see all 31 lines
 awk '1' "$tmp/record90" > "$tmp/record90.x" && mv "$tmp/record90.x" "$tmp/record90"
 sort "$tmp/record90" > "$tmp/record90.s"
 n_cand=$($G -c . "$tmp/cand.set")
@@ -450,28 +517,76 @@ n_rec=$($G -c . "$tmp/record90.s")
 comm -23 "$tmp/cand.set" "$tmp/record90.s" > "$tmp/c2_missed"
 comm -13 "$tmp/cand.set" "$tmp/record90.s" > "$tmp/c2_phantom"
 if [ "$n_cand" -eq "$n_rec" ] && [ ! -s "$tmp/c2_missed" ] && [ ! -s "$tmp/c2_phantom" ]; then
-    t_ok "C2: the universe, twice -- route-2 candidates ($n_cand) equal the 2-site residual (the two bound-exclusions)"
+    t_ok "C2: the universe, twice -- route-2 candidates ($n_cand) equal the 31-site NEG_ONLY record (29 findings + 2 bound-exclusions)"
 else
-    t_fail "C2: candidate set disagrees with the 2-site residual record (route-2 read $n_cand; census sees, awk missed: $(tr '\n' ' ' < "$tmp/c2_missed"); awk sees, census does not: $(tr '\n' ' ' < "$tmp/c2_phantom")) -- the census and the awk diverged"
+    t_fail "C2: candidate set disagrees with the 31-site NEG_ONLY record (route-2 read $n_cand; census sees, awk missed: $(tr '\n' ' ' < "$tmp/c2_missed"); awk sees, census does not: $(tr '\n' ' ' < "$tmp/c2_phantom")) -- the census and the awk diverged"
 fi
 
 # --- C3: the exclusion rule fires ----------------------------------------------
 awk -F '\t' '$1 == "E" { print $2 "\t" $4 }' "$tmp/cand" > "$tmp/excl"
 awk -F '\t' '$1 == "F" { print $2 }' "$tmp/cand" | sort > "$tmp/findings"
 n_excl=$($G -c . "$tmp/excl")
-_excl560=$(awk -F '\t' '$1 == "harness/jc_hp_gate.c:560" { print $2 }' "$tmp/excl")
+# The pin re-derived at the M1246 H14 reviewer unpark (run 0159): the :560
+# site's enclosing condition moved to jc_hp_gate.c:567 when wave 1 added an
+# include line above it, and the driver's own classify still excludes it with
+# its strlen(...) + strlen(...) + 2 >= sizeof c bound (a second tree site is
+# E too, jc_harness_main.c:3606 -- the land-approve extra line, moved from
+# :3506 by the M1258 keep-going dispatch --, the >= (int)sizeof extra
+# fallback clause).
+_excl567=$(awk -F '\t' '$1 == "harness/jc_hp_gate.c:564" { print $2 }' "$tmp/excl")
 _excl_nobound=$(awk -F '\t' '$2 == ""' "$tmp/excl")
-if [ -n "$_excl560" ] && [ -z "$_excl_nobound" ]; then
-    t_ok "C3: the bound rule fired ($n_excl bound-exclusion(s), each printed with its bound text); jc_hp_gate.c:560 is excluded, not a finding"
+if [ -n "$_excl567" ] && [ -z "$_excl_nobound" ]; then
+    t_ok "C3: the bound rule fired ($n_excl bound-exclusion(s), each printed with its bound text); jc_hp_gate.c:567 is excluded, not a finding"
 else
     _excl_bad=""
-    [ -z "$_excl560" ] && _excl_bad="jc_hp_gate.c:560 not excluded"
+    [ -z "$_excl567" ] && _excl_bad="jc_hp_gate.c:567 not excluded"
     [ -n "$_excl_nobound" ] && _excl_bad="$_excl_bad; exclusion without a demonstrable bound: $_excl_nobound"
-    t_fail "C3: the exclusion rule misfired (${_excl_bad:-the exclusion set is wrong}) -- it must drop at least jc_hp_gate.c:560 and print every drop with its bound"
+    t_fail "C3: the exclusion rule misfired (${_excl_bad:-the exclusion set is wrong}) -- it must drop at least jc_hp_gate.c:567 and print every drop with its bound"
 fi
 
 # --- C4: the findings, two-sided (sprintf_lint's allowlist shape) ---------------
+# The 29 sole-<0 findings at this census (M1252 re-pin; the allowlist's head
+# was the M1246 W2c 31-site set, run 0159): the H14
+# reviewer unpark's path builders, ALLOWLISTED, not fixed, in this closure.
+# Card 99 (M1205 follow-up: fix the allowlisted sole-<0 jc_snprintf
+# findings) gets the per-site truncation fixes; this allowlist shrinking is
+# its red leg. Honesty line (M1246.md section 3, run 0159): the sites are
+# path builders whose cut output would fail the downstream access()/fopen()
+# -- the decision to allow, not fix, in this closure, recorded for the
+# reviewer. M1250 (the reviewer-fence rework, run 0162) moved 21 of the
+# jc_harness_review.c sites to new lines (re-pinned below) and deleted 2
+# (the esc_j/esc_out pair) -- a line shift plus 2 removals, proven by the
+# census oracle (run 0163), no new sole-<0 call site.
 cat > "$tmp/allow" <<'EOF'
+harness/jc_harness_review.c:1055
+harness/jc_harness_review.c:1117
+harness/jc_harness_review.c:1141
+harness/jc_harness_review.c:1230
+harness/jc_harness_review.c:1378
+harness/jc_harness_review.c:1424
+harness/jc_harness_review.c:1483
+harness/jc_harness_review.c:488
+harness/jc_harness_review.c:543
+harness/jc_harness_review.c:549
+harness/jc_harness_review.c:592
+harness/jc_harness_review.c:593
+harness/jc_harness_review.c:594
+harness/jc_harness_review.c:913
+harness/jc_harness_review.c:940
+harness/jc_harness_review.c:945
+harness/jc_harness_review.c:956
+harness/jc_harness_review.c:957
+harness/jc_harness_review.c:958
+harness/jc_harness_review.c:959
+harness/jc_harness_review.c:960
+harness/jc_harness_review.c:962
+harness/jc_harness_review.c:963
+harness/jc_harness_review.c:964
+harness/jc_harness_review.c:966
+harness/jc_harness_review.c:967
+harness/jc_harness_review.c:969
+harness/jc_hp_gateref.c:2353
+harness/jc_hp_gateref.c:2366
 EOF
 sort "$tmp/findings" > "$tmp/findings.s"
 sort "$tmp/allow" > "$tmp/allow.s"

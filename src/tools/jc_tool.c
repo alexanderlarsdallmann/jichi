@@ -545,6 +545,15 @@ int jc_tool_unstring_args(cJSON *args, const cJSON *schema)
             m = next;            /* not declared array/object: leave it alone */
             continue;
         }
+        if (cJSON_GetObjectItem(args, m->string) != m) {
+            /* The same parameter stands again further on, and a read returns
+             * the LAST member: this one is never read, so it is left alone
+             * and not counted. It also may not be handed to the replace
+             * below, which changes the last member with the key -- the node
+             * `next` may point at. */
+            m = next;
+            continue;
+        }
         {
             /* The value must parse AND be exactly the declared type. A string
              * that merely looks structured (a path, a prose sentence, a regex)
@@ -593,12 +602,15 @@ int jc_tool_unstring_args(cJSON *args, const cJSON *schema)
  * is needed) so the helper can perform the same unwrapping and unstringing. */
 cJSON *jc_tool_normalize_args(const char *name, const cJSON *schema,
                               const char *arguments_json, struct jc_app *app,
-                              int *repaired_out)
+                              int quiet, int *repaired_out)
 {
     cJSON *args;
     int repaired = 0;
     int unwrapped = 0;
     int unstr_fixed = 0;
+    /* Who writes the records: a caller that only looks (the edit-scope fence)
+     * sets `quiet`, and the decisions below still read `app`. */
+    int records = (app != NULL && !quiet);
 
     if (arguments_json == NULL) {
         arguments_json = "";
@@ -615,7 +627,7 @@ cJSON *jc_tool_normalize_args(const char *name, const cJSON *schema,
     if (args == NULL) {
         /* M148: conservative repair only after a real parse failure. */
         char *fixed = jc_jsonrepair(arguments_json);
-        if (app != NULL) {
+        if (records) {
             cJSON *o = jc_app_telem_begin(app, "args_repair");
             if (o != NULL) {
                 cJSON_AddStringToObject(o, "tool", name ? name : "");
@@ -641,7 +653,7 @@ cJSON *jc_tool_normalize_args(const char *name, const cJSON *schema,
         cJSON *el = cJSON_GetObjectItem(args, JC_COMPACT_ELIDED_KEY);
         if (cJSON_IsString(el)) {
             cJSON_Delete(args);
-            {
+            if (records) {
                 /* Emit the same telemetry the inline code did. */
                 cJSON *o = jc_app_telem_begin(app, "args_repair");
                 if (o != NULL) {
@@ -676,7 +688,7 @@ cJSON *jc_tool_normalize_args(const char *name, const cJSON *schema,
      * that actually fired (unwrap, unstring). The M148 JSON syntax repair
      * event is emitted above in the repair branch. The executor is the sole
      * emitter of every kind. */
-    if (app != NULL) {
+    if (records) {
         if (unwrapped) {
             cJSON *o = jc_app_telem_begin(app, "args_repair");
             if (o != NULL) {
@@ -2013,7 +2025,7 @@ jc_status jc_tool_execute(const struct jc_tool_registry *r,
                 cJSON_Delete(tmp_args);
             }
         }
-        args = jc_tool_normalize_args(t->name, sch, arguments_json, app,
+        args = jc_tool_normalize_args(t->name, sch, arguments_json, app, 0,
                                       &norm_repaired);
         /* M1067: capture the schema's declared property names BEFORE sch is
          * deleted: the undeclared-args note needs them after the run. */

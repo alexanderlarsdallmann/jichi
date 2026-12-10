@@ -465,7 +465,7 @@ static void an_on_event(struct jc_provider *self,
         jc_prov_flush(s, out);
         *done = 1;
     } else if (strcmp(type, "error") == 0) {
-        /* M909: Anthropic's in-stream error (overloaded_error and the rest)
+        /* M914: Anthropic's in-stream error (overloaded_error and the rest)
          * fails the call; it used to become the answer's text. */
         cJSON *err = cJSON_GetObjectItem(root, "error");
         jc_prov_set_stream_error(s, jc_json_get_str(err, "message", NULL));
@@ -581,8 +581,7 @@ struct jc_provider *jc_provider_anthropic_create(const struct jc_model_cfg *mode
     }
     jc_prov_state_init(s);
 
-    base = (model->api_base != NULL) ? model->api_base
-                                     : "https://api.anthropic.com";
+    base = (model->api_base != NULL) ? model->api_base : "";   /* the factory refuses NULL */
     if (strstr(base, "/v1") != NULL) {
         jc_snprintf(s->endpoint, sizeof(s->endpoint), "%s/messages", base);
     } else {

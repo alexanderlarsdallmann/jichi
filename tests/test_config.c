@@ -114,56 +114,53 @@ static void test_no_house_key(void)
     char why[512];
     char *save_o;
     char *save_a;
-    const char *OK_O = "OPENAI_API_KEY";
-    const char *OK_A = "ANTHROPIC_API_KEY";
 
     /* The endpoint rule: the vendor's own host over https, and nothing else. */
-    JC_CHECK_STR(jc_config_convention_key_env("openai", "https://api.openai.com"),
-                 OK_O);
-    JC_CHECK_STR(jc_config_convention_key_env("openai",
-                                              "https://api.openai.com/v1"), OK_O);
-    JC_CHECK_STR(jc_config_convention_key_env("openai",
-                                              "HTTPS://API.OpenAI.com/v1"), OK_O);
-    JC_CHECK_STR(jc_config_convention_key_env("openai",
-                                              "https://api.openai.com:443/v1"),
-                 OK_O);
-    JC_CHECK_STR(jc_config_convention_key_env("anthropic",
-                                              "https://api.anthropic.com"), OK_A);
-    JC_CHECK(jc_config_convention_key_env("openai",
-                                          "https://api.openai.com:8443/v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai",
-                                          "http://api.openai.com/v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env(
-                 "openai", "https://api.openai.com.evil.example/v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env(
-                 "openai", "https://api.openai.com@evil.example/v1") == NULL);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai", "https://api.openai.com") == 1);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                              "https://api.openai.com/v1") == 1);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                              "HTTPS://API.OpenAI.com/v1") == 1);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                              "https://api.openai.com:443/v1") == 1);
+    JC_CHECK(jc_config_is_vendor_endpoint("anthropic",
+                                              "https://api.anthropic.com") == 1);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                          "https://api.openai.com:8443/v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                          "http://api.openai.com/v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint(
+                 "openai", "https://api.openai.com.evil.example/v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint(
+                 "openai", "https://api.openai.com@evil.example/v1") == 0);
     /* Split so tests/smoke/snapshot_lint.sh does not read the userinfo as a
      * real email address -- it is a URL test vector, not a person. */
-    JC_CHECK(jc_config_convention_key_env(
-                 "openai", "https://user" "@api.openai.com/v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env(
-                 "openai", "https://evil.example/api.openai.com") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai",
-                                          "https://api.openai.com./v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai",
-                                          "http://127.0.0.1:1234/v1") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai", "https://") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai", "") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai", NULL) == NULL);
+    JC_CHECK(jc_config_is_vendor_endpoint(
+                 "openai", "https://user" "@api.openai.com/v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint(
+                 "openai", "https://evil.example/api.openai.com") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                          "https://api.openai.com./v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                          "http://127.0.0.1:1234/v1") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai", "https://") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai", "") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai", NULL) == 0);
     /* Cross-vendor, and providers that are not vendors. */
-    JC_CHECK(jc_config_convention_key_env("anthropic",
-                                          "https://api.openai.com") == NULL);
-    JC_CHECK(jc_config_convention_key_env("openai",
-                                          "https://api.anthropic.com") == NULL);
-    JC_CHECK(jc_config_convention_key_env(NULL, "https://api.openai.com") == NULL);
-    JC_CHECK(jc_config_convention_key_env("ollama",
-                                          "https://api.openai.com") == NULL);
-    JC_CHECK(jc_config_convention_key_env("OpenAI",
-                                          "https://api.openai.com") == NULL);
+    JC_CHECK(jc_config_is_vendor_endpoint("anthropic",
+                                          "https://api.openai.com") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("openai",
+                                          "https://api.anthropic.com") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint(NULL, "https://api.openai.com") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("ollama",
+                                          "https://api.openai.com") == 0);
+    JC_CHECK(jc_config_is_vendor_endpoint("OpenAI",
+                                          "https://api.openai.com") == 0);
 
     /* The one sentence every surface prints. */
     memset(&m, 0, sizeof(m));
     m.name = "local";
+    m.api_base = "http://127.0.0.1:1/v1";   /* an entry needs an address (2026-11-28) */
     m.provider = "openai";
     JC_CHECK(jc_config_provider_problem(&m, why, sizeof(why)) == 0);
     m.provider = "anthropic";
@@ -188,12 +185,13 @@ static void test_no_house_key(void)
     setenv_saved("OPENAI_API_KEY", "fake-openai-key", &save_o);
     setenv_saved("ANTHROPIC_API_KEY", "fake-anthropic-key", &save_a);
 
-    /* The vendor, at its own endpoint: the convention applies, and says so. */
+    /* An entry that names no address and no key variable: it gets neither.
+     * (Until 2026-11-28: the vendor's own host, and its variable's value.) */
     JC_CHECK(jc_config_load_json(
         "{\"models\":[{\"name\":\"a\",\"provider\":\"openai\",\"model\":\"m\"}]}",
         0, &c, a) == JC_OK);
-    JC_CHECK_STR(c.model.api_key, "fake-openai-key");
-    JC_CHECK(c.model.api_key_convention == 1);
+    JC_CHECK(c.model.api_key == NULL);
+    JC_CHECK(c.model.api_base == NULL);
     jc_config_free(&c);
 
     /* The vendor's dialect at another host: no implicit key. */
@@ -201,7 +199,6 @@ static void test_no_house_key(void)
         "{\"models\":[{\"name\":\"a\",\"provider\":\"openai\",\"model\":\"m\","
         "\"apiBase\":\"http://127.0.0.1:1/v1\"}]}", 0, &c, a) == JC_OK);
     JC_CHECK(c.model.api_key == NULL);
-    JC_CHECK(c.model.api_key_convention == 0);
     jc_config_free(&c);
 
     /* No provider: the house key is gone. */
@@ -217,9 +214,69 @@ static void test_no_house_key(void)
         "\"apiBase\":\"http://127.0.0.1:1/v1\","
         "\"apiKeyEnv\":\"OPENAI_API_KEY\"}]}", 0, &c, a) == JC_OK);
     JC_CHECK_STR(c.model.api_key, "fake-openai-key");
-    JC_CHECK(c.model.api_key_convention == 0);
     jc_config_free(&c);
 
+    restore_env("OPENAI_API_KEY", save_o);
+    restore_env("ANTHROPIC_API_KEY", save_a);
+    jc_arena_free(a);
+}
+
+/* B (the operator's decision of 2026-11-28): jichi names no company's host and
+ * takes no key by convention. A model entry that names a dialect and states no
+ * "apiBase" has NO address -- it used to get the vendor's own -- and every
+ * surface that reports an unusable entry says so with the line to add. And an
+ * environment variable is a key only when the entry names it: with
+ * OPENAI_API_KEY set and an entry AT that vendor's own host, no key is taken. */
+static void test_no_compiled_in_vendor(void)
+{
+    struct jc_arena *a = jc_arena_new(0);
+    struct jc_config c;
+    char why[512];
+    char *save_o;
+    char *save_a;
+    static const char *const DIALECTS[] = { "openai", "anthropic" };
+    char buf[300];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        jc_snprintf(buf, sizeof buf, "{\"models\":[{\"name\":\"a\","
+                    "\"provider\":\"%s\",\"model\":\"m\"}]}", DIALECTS[i]);
+        JC_CHECK(jc_config_load_json(buf, 0, &c, a) == JC_OK);
+        JC_CHECK(c.model.api_base == NULL || c.model.api_base[0] == '\0');
+        why[0] = '\0';
+        JC_CHECK(jc_config_provider_problem(&c.model, why, sizeof why) == 1);
+        JC_CHECK(strstr(why, "\"apiBase\"") != NULL);
+        JC_CHECK(strstr(why, "model \"a\"") != NULL);
+        jc_config_free(&c);
+        /* The control: with an address the entry is usable. */
+        jc_snprintf(buf, sizeof buf, "{\"models\":[{\"name\":\"a\","
+                    "\"provider\":\"%s\",\"model\":\"m\","
+                    "\"apiBase\":\"http://127.0.0.1:1/v1\"}]}", DIALECTS[i]);
+        JC_CHECK(jc_config_load_json(buf, 0, &c, a) == JC_OK);
+        JC_CHECK(jc_config_provider_problem(&c.model, why, sizeof why) == 0);
+        jc_config_free(&c);
+    }
+
+    setenv_saved("OPENAI_API_KEY", "fake-openai-key", &save_o);
+    setenv_saved("ANTHROPIC_API_KEY", "fake-anthropic-key", &save_a);
+    /* At the vendor's own host, and the variable not named: no key. */
+    JC_CHECK(jc_config_load_json(
+        "{\"models\":[{\"name\":\"a\",\"provider\":\"openai\",\"model\":\"m\","
+        "\"apiBase\":\"https://api.openai.com\"}]}", 0, &c, a) == JC_OK);
+    JC_CHECK(c.model.api_key == NULL);
+    jc_config_free(&c);
+    JC_CHECK(jc_config_load_json(
+        "{\"models\":[{\"name\":\"a\",\"provider\":\"anthropic\",\"model\":\"m\","
+        "\"apiBase\":\"https://api.anthropic.com\"}]}", 0, &c, a) == JC_OK);
+    JC_CHECK(c.model.api_key == NULL);
+    jc_config_free(&c);
+    /* Named: honoured, there as anywhere (the control). */
+    JC_CHECK(jc_config_load_json(
+        "{\"models\":[{\"name\":\"a\",\"provider\":\"openai\",\"model\":\"m\","
+        "\"apiBase\":\"https://api.openai.com\","
+        "\"apiKeyEnv\":\"OPENAI_API_KEY\"}]}", 0, &c, a) == JC_OK);
+    JC_CHECK_STR(c.model.api_key, "fake-openai-key");
+    jc_config_free(&c);
     restore_env("OPENAI_API_KEY", save_o);
     restore_env("ANTHROPIC_API_KEY", save_a);
     jc_arena_free(a);
@@ -365,6 +422,62 @@ static void test_constraints_auto_adopt(void)
     jc_arena_free(a);
 }
 
+/* def-415: `kinetic` marks a tool that moves something in the physical world,
+ * and the mark is what puts the kinetic gate in front of it. A value jichi
+ * cannot read is read as kinetic (the guarded side) on a user tool and on an
+ * MCP server; the readable words mean what they say; an absent key is "not
+ * kinetic", as before. Before this test `"kinetic": "ture"` was 0: the tool
+ * ran without the gate. */
+static void test_kinetic_unreadable(void)
+{
+    static const struct { const char *val; int want; } rows[] = {
+        { "true", 1 }, { "1", 1 }, { "\"yes\"", 1 }, { "\"on\"", 1 },
+        { "false", 0 }, { "0", 0 }, { "\"no\"", 0 }, { "\"off\"", 0 },
+        { "\"ture\"", 1 }, { "null", 1 }, { "[]", 1 }, { "2", 1 }
+    };
+    struct jc_arena *a = jc_arena_new(0);
+    struct jc_config c;
+    char buf[400];
+    int i;
+
+    for (i = 0; i < (int)(sizeof rows / sizeof rows[0]); i++) {
+        jc_snprintf(buf, sizeof buf, "{\"models\":[{\"name\":\"a\"}],"
+                    "\"tools\":[{\"name\":\"motor\",\"command\":\"x\","
+                    "\"readonly\":true,\"kinetic\":%s}],"
+                    "\"mcpServers\":[{\"name\":\"arm\",\"command\":\"y\","
+                    "\"kinetic\":%s}]}", rows[i].val, rows[i].val);
+        JC_CHECK(jc_config_load_json(buf, 0, &c, a) == JC_OK);
+        JC_CHECK(c.user_tools.len == 1);
+        JC_CHECK(c.mcp_servers.len == 1);
+        if (c.user_tools.len == 1 && c.mcp_servers.len == 1) {
+            const struct jc_user_tool_cfg *t =
+                (const struct jc_user_tool_cfg *)jc_vec_at(&c.user_tools, 0);
+            const struct jc_mcp_server_cfg *s =
+                (const struct jc_mcp_server_cfg *)jc_vec_at(&c.mcp_servers, 0);
+
+            JC_CHECK(t->kinetic == rows[i].want);
+            JC_CHECK(s->kinetic == rows[i].want);
+            /* A kinetic tool is never a safe read: the guarded reading takes
+             * `readonly: true` with it. */
+            JC_CHECK(t->readonly == (rows[i].want ? 0 : 1));
+        }
+        jc_config_free(&c);
+    }
+    /* Absent: not kinetic. */
+    JC_CHECK(jc_config_load_json("{\"models\":[{\"name\":\"a\"}],"
+                                 "\"tools\":[{\"name\":\"t\",\"command\":\"x\"}],"
+                                 "\"mcpServers\":[{\"name\":\"s\","
+                                 "\"command\":\"y\"}]}", 0, &c, a) == JC_OK);
+    if (c.user_tools.len == 1 && c.mcp_servers.len == 1) {
+        JC_CHECK(((const struct jc_user_tool_cfg *)
+                  jc_vec_at(&c.user_tools, 0))->kinetic == 0);
+        JC_CHECK(((const struct jc_mcp_server_cfg *)
+                  jc_vec_at(&c.mcp_servers, 0))->kinetic == 0);
+    }
+    jc_config_free(&c);
+    jc_arena_free(a);
+}
+
 void test_config(void)
 {
     struct jc_arena *a;
@@ -376,6 +489,8 @@ void test_config(void)
     test_no_house_key();
     test_policy_booleans_lenient();
     test_constraints_auto_adopt();
+    test_kinetic_unreadable();
+    test_no_compiled_in_vendor();
     a = jc_arena_new(0);
     JC_CHECK(a != NULL);
 
@@ -1234,6 +1349,22 @@ void test_config(void)
         JC_CHECK(cJSON_GetObjectItemCaseSensitive(base, "wisdom") != NULL);
         JC_CHECK(cJSON_GetArraySize(
             cJSON_GetObjectItemCaseSensitive(over, "models")) == 1);
+        cJSON_Delete(base);
+        cJSON_Delete(over);
+    }
+
+    /* A base that holds a key TWICE: the overlay's value must be the one a
+     * read returns afterwards. (Until 2026-12-04 it landed on the first
+     * member and the read kept returning the base's second: a project's
+     * override of such a key was lost.) */
+    {
+        cJSON *base = cJSON_Parse("{\"contextLimit\":1000,\"contextLimit\":3000}");
+        cJSON *over = cJSON_Parse("{\"contextLimit\":2000}");
+        cJSON *cl;
+        JC_CHECK(base != NULL && over != NULL);
+        jc_config_merge_json(base, over);
+        cl = cJSON_GetObjectItemCaseSensitive(base, "contextLimit");
+        JC_CHECK(cl != NULL && (int)cl->valuedouble == 2000);
         cJSON_Delete(base);
         cJSON_Delete(over);
     }

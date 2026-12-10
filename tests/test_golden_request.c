@@ -141,6 +141,7 @@ static void check_provider(const char *provider, const char *const *golden)
     m.provider = (char *)provider;
     m.model = (char *)"m-test";
     m.api_key = (char *)"test-key";
+    m.api_base = (char *)"http://127.0.0.1:1/v1";   /* a request is built, not sent */
     m.temperature = 0.2;      /* explicit: an unset temperature is omitted     */
     m.max_tokens = 256;       /* explicit: keeps max_tokens off contextLimit   */
     m.context_limit = 4096;

@@ -14,11 +14,12 @@ t_plan 5
 smoke_home
 export TZ=UTC
 tmp=$(smoke_tmp)
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi-harness -s) >/dev/null 2>&1
 "$BIN" --version > "$tmp/binv" 2>/dev/null
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
+# The driver does not build its subject (smoke_lint check 26, F34): `make smoke`
+# has built it, and a make from here could relink or delete it.
+[ -x "$HBIN" ] || { echo "not ok - the harness binary $HBIN is not built (run make jichi-harness first)" >&2; exit 1; }
 
 unset JICHI_HARNESS_DIR JICHI_HARNESS_MODEL_KEY_FILE JICHI_HARNESS_GIT_TOKEN_FILE
 

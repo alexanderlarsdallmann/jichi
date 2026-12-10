@@ -1,0 +1,18 @@
+# words of the format the yaml target parses, one per line
+:\x20
+-\x20
+\x20\x20
+\n
+\#
+---
+|
+>
+[
+]
+{
+}
+'
+"
+true
+null
+\t

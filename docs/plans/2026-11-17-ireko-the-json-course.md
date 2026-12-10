@@ -95,6 +95,22 @@ branch: the code belongs to the team, and each item goes to it as a card with th
 | 6 | `src/chat/jc_agent.c:call_out_of_scope_path` | The edit-scope fence normalises a tool call's arguments with no `app`, so M334's cut-off check does not run there: a reply cut off at the model's output limit is repaired and refused as "outside --edit-scope" before the executor can say it was cut off, and no `args_truncated` event is counted. | confirmed in the code by the supervisor; measured by a reviewer with a scripted cut-off reply (chapter 7) |
 | 7 | `src/config/jc_config.c:config_load_impl` | A typo on `"pathFence"` (or `"selfReview"`) turns the key **off**, where leaving it out means auto: a presence test, then a lenient reader with a fallback of 0. `doctor --unattended` reports it as "explicitly off". The comments in `include/jc_str.h` and `src/tools/tool_util.c:tu_arg_bool` promise that a typo can never flip a fence. Decided on 2026-11-17: the reading fails closed and the report is loud ([`DECISIONS.md`](../DECISIONS.md#dec-2026-11-17-unreadable-fence)); the fix is [def-415](../DEFERRED.md#def-415), not yet built. | reproduced by the supervisor and a reviewer with `doctor` (chapter 6) |
 
+**What became of them (2026-12-04).** Items 1 to 6 are fixed, each with a test that failed
+first; item 7 is still [def-415](../DEFERRED.md#def-415). The table above stays as it was written:
+it says what the writing found.
+
+| # | Fixed by | Held by |
+|---|---|---|
+| 1 | M1244: `pass_quotes` tracks strings | `tests/test_jsonrepair.c` |
+| 2 | the bound is `DBL_MAX`, the largest finite `double` | `tests/test_json.c`, `test_json_print_large` |
+| 3 | `strtod` must read the whole token, or the document is refused; `+5`, `01`, `.5` and `1.`, which it reads whole, stay accepted | `tests/test_json.c`, `test_json_number_grammar` |
+| 4 | the replace takes the **last** member, as every read does; `jc_tool_unstring_args` leaves a member alone that stands again further on | `tests/test_json.c`, `test_json_replace_last`; `tests/smoke/writer_reads_reader.sh`, check 9 |
+| 5 | `detach` moves the cached `tail` back when it unlinks the last member | `tests/test_config_trust.c`, `test_filter_tail` |
+| 6 | the fence passes the run's state and a `quiet` flag: it makes the executor's decisions and writes nothing. The same cause had a second effect, a replayed placeholder refused as out of scope | `tests/smoke/cut_reply_ending.sh`, checks 7 and 8; `tests/smoke/edit_scope_arg_shapes.sh`, check 5 |
+
+The chapters that taught these as open (2, 4, 5 and 7) now tell them as found and fixed, with
+their Try-it outputs measured again.
+
 ### 4b. Smaller defects
 
 - `src/json/cJSON.c:parse_number`: a valid number of 64 or more characters makes the whole

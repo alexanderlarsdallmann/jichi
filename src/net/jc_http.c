@@ -83,9 +83,12 @@ int jc_net_ipv6_blocked(const unsigned char *b16)
      * M1123-f1, because its embedded v4 is obfuscated).  Every test below keys
      * on bytes no other test shares, so they are disjoint. */
     /* 1. NAT64: RFC 6052 well-known 64:ff9b::/96 and RFC 8215 local-use
-     *    64:ff9b:1::/48 share the 64:ff9b::/24 prefix (bytes 0-2); both embed
-     *    the IPv4 target in the last 32 bits (bytes 12-15) -- classify that v4. */
-    if (b16[0] == 0x64 && b16[1] == 0xff && b16[2] == 0x9b) {
+     *    64:ff9b:1::/48 share the 64:ff9b::/24 prefix.  On a genuine NAT64
+     *    address b16[0] is always 0x00 and the prefix occupies b16[1..3] =
+     *    64 ff 9b (the earlier test at bytes 0-2 read the non-existent
+     *    64ff:9b00::/48 prefix -- M1249); both embed the IPv4 target in the
+     *    last 32 bits (bytes 12-15) -- classify that v4. */
+    if (b16[1] == 0x64 && b16[2] == 0xff && b16[3] == 0x9b) {
         return jc_net_ipv4_blocked(b16[12], b16[13], b16[14], b16[15]);
     }
     /* 2. 6to4: RFC 3056, 2002::/16.  The third 16-bit group (bytes 2-5) is the
@@ -392,7 +395,7 @@ char *jc_http_fail_class(int curl_err, int http_status, int aborted,
         return "http-status";
     }
     if (http_status > 0) {
-        /* M909: error inside a stream that began with HTTP 200. */
+        /* M914: error inside a stream that began with HTTP 200. */
         return "provider-error";
     }
     if (aborted) {
@@ -772,7 +775,11 @@ const char *jc_net_curl_ca_bundle_get(void)
 #define RD_FAM_INET  2   /* AF_INET, read by number on a socket-less build */
 #define RD_FAM_INET6 10  /* AF_INET6, read by number on a socket-less build */
 #endif
+#ifdef JC_HAVE_CURL
+/* Read only by the curl transfer's guard (below): a curl-free build has no
+ * redirect hops, and clang 23 refuses a global that is set but never read. */
 static int g_redirect_hop;
+#endif
 struct rd_set_entry { int fam; unsigned char addr[16]; unsigned int port; };
 #define RD_SET_CAP 16
 static struct rd_set_entry g_redirect_hop0[RD_SET_CAP];
@@ -877,7 +884,9 @@ int jc_http_redirect_guard_decide(int hop, int fam, const unsigned char *addr,
  * global. */
 void jc_http_redirect_guard_reset(void)
 {
+#ifdef JC_HAVE_CURL
     g_redirect_hop = 0;
+#endif
     g_redirect_hop0_n = 0;
     memset(g_redirect_hop0, 0, sizeof(g_redirect_hop0));
 }
@@ -888,6 +897,8 @@ void jc_http_redirect_guard_reset(void)
  * connection-keep-alive note above http_handle_acquire. */
 static CURL *g_reuse = NULL;
 static pid_t g_reuse_pid = 0;
+
+int jc_http_available(void) { return 1; }
 
 jc_status jc_http_global_init(void)
 {
@@ -928,6 +939,16 @@ static size_t write_collect(char *ptr, size_t size, size_t nmemb, void *ud)
         (long)c->buf.len + (long)total > c->max_bytes) {
         c->overflow = 1;
         return 0; /* abort: refuse to buffer past the cap */
+    }
+    /* Grow at most to the ceiling (+1 for the terminator): plain doubling
+     * took a body that filled the 32 MiB ceiling to a 64 MiB block, and where
+     * realloc copies (FreeBSD) both blocks were resident at once. The check
+     * above makes len + total <= max_bytes, so this cannot refuse. */
+    if (c->max_bytes > 0 &&
+        jc_sb_reserve_within(&c->buf, (jc_size)total,
+                             (jc_size)c->max_bytes + 1) != JC_OK) {
+        c->oom = 1;
+        return 0; /* abort */
     }
     if (jc_sb_append_n(&c->buf, ptr, (jc_size)total) != JC_OK) {
         c->oom = 1;
@@ -2042,6 +2063,7 @@ jc_status jc_http_stream(struct jc_http_request *req,
 
 #else /* !JC_HAVE_CURL : networking unavailable */
 
+int       jc_http_available(void) { return 0; }
 jc_status jc_http_global_init(void) { return JC_OK; }
 void      jc_http_global_cleanup(void) {}
 

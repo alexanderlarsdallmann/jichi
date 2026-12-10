@@ -34,7 +34,7 @@ cat > "$ws/local/config.json" << 'EOFCONFIG'
 EOFCONFIG
 
 (cd "$ws" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out1" 2>&1); rc1=$?
 # Check config is valid JSON and pathFence is true
 if [ $rc1 -eq 0 ] && "$JQ" -q '.pathFence' "$ws/local/config.json" 2>/dev/null && \
@@ -57,7 +57,7 @@ echo '{ oops' > "$ws2/local/config.json"
 orig_content=$(cat "$ws2/local/config.json")
 
 (cd "$ws2" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out2" 2>&1); rc2=$?
 new_content=$(cat "$ws2/local/config.json")
 if [ $rc2 -ne 0 ] && [ "$orig_content" = "$new_content" ] && \
@@ -74,7 +74,7 @@ echo '{ broken' > "$ws3/local/config.json"
 orig_content3=$(cat "$ws3/local/config.json")
 
 (cd "$ws3" && with_deadline 30 "$BIN" setup --force --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out3" 2>&1); rc3=$?
 if [ $rc3 -eq 0 ] && [ -f "$ws3/local/config.json.bak" ] && \
    [ "$orig_content3" = "$(cat "$ws3/local/config.json.bak" 2>/dev/null)" ]; then
@@ -102,7 +102,7 @@ cat > "$HOME/.jichi" <<'EOFGLOBAL'
 }
 EOFGLOBAL
 (cd "$ws4" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local --from-global < /dev/null > "$tmp/out4" 2>&1); rc4=$?
 if [ $rc4 -eq 0 ] && [ -f "$ws4/local/config.json" ] && \
    "$JQ" -q '.pathFence' "$ws4/local/config.json" >/dev/null 2>&1; then
@@ -119,7 +119,7 @@ mkdir -p "$ws5/local"
 ' ; } > "$ws5/local/config.json"
 cp "$ws5/local/config.json" "$tmp/nul5.orig"
 (cd "$ws5" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local --force < /dev/null > "$tmp/out5" 2>&1); rc5=$?
 if [ $rc5 -eq 0 ] && cmp -s "$tmp/nul5.orig" "$ws5/local/config.json.bak"; then
     t_ok "NUL-byte config: the backup is byte-identical to the original"

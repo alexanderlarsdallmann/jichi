@@ -252,6 +252,12 @@ fi
 
 # ---------------------------------------------------------------------------
 # C6 availability: full-profile advertises check_model, core-profile does not.
+# Count the TOOL advertisement form ("name":"check_model", the tools-array
+# entry -- the shape guide_lint cell 12 asserts on the same --dump-requests
+# output), NOT the bare string: the M1254 jichi-guide skill description names
+# check_model in PROSE ("Before claiming a setup works, call check_model."),
+# and that catalog prose rides in the core-profile request too, so a bare
+# count reads 1 in core where the tool is correctly excluded.
 cat > "$tmp/c6.mm" <<MM
 wire openai
 rule
@@ -264,7 +270,7 @@ mm_start "$tmp/c6.mm" "$tmp/c6cap_full" 2
 write_config "$tmp/c6_full.json" "$MM_PORT"
 run_jsonl "$tmp/c6_full.json" "$tmp/c6_full.jsonl" "$tmp/c6reqs_full" "say hello"
 full_first=$(ls "$tmp/c6reqs_full"/req-*.json 2>/dev/null | head -n 1)
-full_hits=$(grep -c 'check_model' "$full_first" 2>/dev/null)
+full_hits=$(grep -c '"name":"check_model"' "$full_first" 2>/dev/null)
 mm_stop
 
 # Core-profile run: the same config with the profile switched to core.
@@ -272,7 +278,7 @@ sed 's#"toolProfile":"full"#"toolProfile":"core"#' "$tmp/c6_full.json" > "$tmp/c
 mm_start "$tmp/c6.mm" "$tmp/c6cap_core" 2
 run_jsonl "$tmp/c6_core.json" "$tmp/c6_core.jsonl" "$tmp/c6reqs_core" "say hello"
 core_first=$(ls "$tmp/c6reqs_core"/req-*.json 2>/dev/null | head -n 1)
-core_hits=$(grep -c 'check_model' "$core_first" 2>/dev/null)
+core_hits=$(grep -c '"name":"check_model"' "$core_first" 2>/dev/null)
 mm_stop
 
 full_hits=${full_hits:-0}

@@ -835,6 +835,43 @@ static void test_from_argv0(void)
     af_clear(base);
 }
 
+/* jc_self_exe (2026-12-07): the harness read only /proc/self/exe and refused
+ * on FreeBSD. (1) the real answer here names this program; (2) with no link
+ * that resolves and no init, NOTFOUND -- never a made-up path; (3) the
+ * FreeBSD shape: no /proc link, the startup argv[0] answers; (4) a short
+ * buffer is INVALID, not a cut path. */
+static void test_self_exe(void)
+{
+    static const char *const none[1] = { "/nonexistent/jc-self-exe-link" };
+    char out[JC_PATH_MAX];
+    char want[JC_PATH_MAX];
+    const char *leaf;
+
+    /* (1) with a kernel link (Linux, NetBSD's procfs, illumos) the answer
+     * names this program; without one (FreeBSD, OpenBSD) and with no init,
+     * the honest answer is NOTFOUND -- measured on the FreeBSD 15.1 row,
+     * where this cell first assumed a link and failed. */
+    if (readlink("/proc/self/exe", want, sizeof want - 1) > 0 ||
+        readlink("/proc/self/path/a.out", want, sizeof want - 1) > 0) {
+        JC_CHECK(jc_self_exe(out, sizeof out) == JC_OK);
+        leaf = strrchr(out, '/');
+        JC_CHECK(leaf != NULL && strcmp(leaf + 1, "run_tests") == 0);
+    } else {
+        JC_CHECK(jc_self_exe(out, sizeof out) == JC_ERR_NOTFOUND);
+    }
+
+    jc_self_exe_init(NULL);
+    JC_CHECK(jc_self_exe_from(none, 1, out, sizeof out) == JC_ERR_NOTFOUND);
+
+    JC_CHECK(jc_path_from_argv0("/bin/sh", "/bin", want, sizeof want) == JC_OK);
+    jc_self_exe_init("/bin/sh");
+    JC_CHECK(jc_self_exe_from(none, 1, out, sizeof out) == JC_OK);
+    JC_CHECK(strcmp(out, want) == 0);
+
+    JC_CHECK(jc_self_exe_from(none, 1, out, 3) == JC_ERR_INVALID);
+    jc_self_exe_init(NULL);
+}
+
 void test_path(void)
 {
     test_under_root();
@@ -843,4 +880,5 @@ void test_path(void)
     test_normalize();
     test_state_file_check();
     test_from_argv0();
+    test_self_exe();
 }

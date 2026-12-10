@@ -6291,8 +6291,29 @@ The same day, the fence keys outside the config file: `spawn_subagent`'s `readon
 `src/tools/tool_util.c:tu_arg_fence`, and an agent profile's `readonly:` reads an unreadable word
 as read-only (`src/command/jc_agentdef.c:parse_one`); `tests/smoke/readonly_delegate.sh` scenario C
 and unit checks hold them.
-**Still open from the list above:** the strictness key (`refuse`), the telemetry event, the lint,
-`config_bool_lint.sh` check 23, and `include/jc_json.h`'s word list. "The finding" above describes the tree before this.
+**Built on 2026-11-28:** the strictness key, `strictness.unreadableFence` (`warn`, the
+provisional default, or `refuse`, which does not start a run; `tests/smoke/pathfence.sh` cells 11
+to 14; [`AUTONOMY.md`](AUTONOMY.md)).
+The same day, the telemetry event and its reader: `fence_unreadable` (the key, the value as
+written, the source, the level) for `pathFence` and `selfReview` in the configuration, once per
+process and also under `refuse`, and for the `readonly` a model passes to `spawn_subagent`;
+`jichi telemetry` counts them and names the keys (`tests/smoke/pathfence.sh` cells 15 to 18,
+`tests/smoke/readonly_delegate.sh` cell C2; [`TELEMETRY.md`](TELEMETRY.md)). **Not written for
+an agent profile's `readonly:`**: a profile is parsed before the telemetry log exists, and its
+warning at load time is all there is.
+The same day, the last part: `tests/smoke/config_bool_lint.sh` holds the reads of every guard
+key as a named set (the reader and the fallback of each of the 14 sites), asks the binary what
+prose does on a key behind a presence test (`pathFence`, `shellFence`), and finds the keys named
+for a fence by a second route; `include/jc_json.h`'s word list has `on`/`off`. Writing the set
+found two keys that still took an open fallback, and both now read an unreadable value as the
+guarded side: `kinetic` on a user tool or an MCP server (it ran a motor tool under `--auto`
+without the gate; `tests/smoke/kinetic.sh` scenario J, `tests/test_config.c`) and a skill's
+`restrict-tools:` (`tests/test_skill.c`).
+**Nothing is open from the list above.** Seen and left: `drive.limits.shellFence`, `pathFence`
+and `diskFence` in the harness configuration are loaded with a fallback of 0 and read by no code
+(the lint goes red when a reader appears); and neither `kinetic` nor `restrict-tools` writes the
+`fence_unreadable` telemetry event, because both are parsed before the telemetry log exists.
+"The finding" above describes the tree before this.
 
 *Registered 2026-11-17, with the operator's decision. The number is the next free one on this
 branch (the prompt-injection plan's branch holds def-407 to def-414); check it against the tree at
@@ -6730,29 +6751,39 @@ it for `jichi setup --import`, so the separate program is a 315-line front end (
 
 | Deferred | Detail |
 |---|---|
-| `jichi setup --import` gains what only `jichi-convert` does; then `jichi-convert` is deprecated for one release and removed | [details](#def-424) |
+| the conversion goes: `jichi-convert` and `jichi setup --import` are deprecated for one release, then removed | [details](#def-424) |
 
 <a id="def-424"></a>
-### def-424 -- `jichi setup --import` gains what only `jichi-convert` does; then `jichi-convert` goes
+### def-424 -- the conversion goes: `jichi-convert` and `jichi setup --import`, deprecated and then removed
 
-**Why:** two front ends over one conversion core is two places for one behaviour to drift. It already did: the
-`-o` path of `jichi-convert` ignored `--force` and `--dry-run` (fixed 2026-11-23, `tests/smoke/convert_output.sh`),
-while `setup --import` refused to overwrite from the start. No test ran `jichi-convert`'s command line until then.
+**Revised on 2026-11-28, on the operator's word.** The entry of 2026-11-23 planned to move four things from
+`jichi-convert` into `jichi setup --import` first (a Claude Code tree, a preview, the search of the usual places,
+stdin) and to retire only the program. Asked whether a foreign configuration would be converted again, the operator
+said: "It was a one-time step, and it is behind me." So that first step is dropped, and both front ends go.
 
-**What `setup --import` lacks today** (read at the drive's team head 61dc01a8, 2026-11-23):
-- a Claude Code config tree: `setup --import` calls `jc_convert_run`, not `jc_convert_run_claude`, and its help names
-  only Continue and opencode;
-- a preview that writes nothing: `jichi-convert` prints to stdout by default and has `--dry-run`;
-- the search of the usual places when no path is given (`~/.continue/`, `./opencode.json`, `./.claude`,
-  `~/.claude/`);
-- stdin (`-`).
+**Why:** the conversion core translates a Continue, opencode or Claude Code configuration, permissions included,
+from formats jichi does not control. A mapping that has gone stale produces a wrong fence and no error. It did
+drift: the `-o` path of `jichi-convert` ignored `--force` and `--dry-run` (fixed 2026-11-23), and an opencode agent
+whose `tools` map had a misspelt value converted to a writable profile in both front ends (fixed 2026-11-28).
+Nobody is known to convert any more.
 
-**Plan:** add those four to `setup --import`, each red-first. In the next release after that, `jichi-convert` prints a
-one-line deprecation notice naming the `setup --import` form of the same command, and the docs point to that form.
-In the release after, it is removed: the Makefile's `all`, `install` and `uninstall`, the two tests that count three
-programs (`install_no_build.sh`, `harness_third_program.sh`), and every page that says "three programs".
+**Built on 2026-11-28, the notice:** `jichi-convert` and `jichi setup --import` (alias `--from`) each print one
+line on stderr that says they are deprecated and names `jichi setup`; `jichi-convert --help` and `jichi --help` say
+it; [`CONVERT.md`](CONVERT.md) opens with it; `doctor`'s hint for a configuration without a model names
+`jichi setup`. Both still convert. `tests/smoke/convert_deprecated.sh` holds it.
 
-**Until then:** `jichi-convert` stays, fixed, and documented in [`CONVERT.md`](CONVERT.md).
+**Still to do, in the release after the one that carries the notice:** the removal.
+- To go: `src/convert/jc_convert_core.c`, `jc_convert_continue.c`, `jc_convert_opencode.c`, `jc_convert_claude.c`,
+  `jc_convert_assets.c`, `jc_convert_main.c`; `tests/test_convert.c`; `tests/smoke/convert_output.sh` and
+  `convert_deprecated.sh`; [`CONVERT.md`](CONVERT.md); the `--import` code in `src/main.c`; `CONVERT_CORE` in the
+  Makefile's link lines; `all`, `install` and `uninstall`; the two tests that count three programs
+  (`install_no_build.sh`, `harness_third_program.sh`); the two that name `--import` (`docs_flags.sh`,
+  `init_symlink_refused.sh`); and every page that says "three programs".
+- To stay, because the agent itself uses them: `src/convert/jc_yaml.c` (skills and agent profiles) and
+  `src/convert/jc_jsonc.c` (the configuration loader and editor, setup, workflows). They would better live outside
+  `src/convert/` then.
+- Before the removal: a measurement of whether `setup`, `init`, `doctor` and the pages bring a newcomer to a
+  working, fenced configuration, since the removal relies on that path.
 
 *Registered 2026-11-23, on the operator's word; the next free number after def-423 on the harness-port drive's branch
 at `61dc01a8`. Check it against the tree at landing.*
@@ -6859,6 +6890,14 @@ recommended", relayed by the review system).
 *Registered 2026-11-27, the next free number after def-426 on master and on the harness-port drive's
 branch at `ea1852f36`.*
 
+**Added 2026-11-28: the design note, and when "provisional" ends.** The design note is
+[`plans/2026-11-27-a-secret-in-a-request-that-leaves.md`](plans/2026-11-27-a-secret-in-a-request-that-leaves.md).
+Its section 4.4 states the end of the provisional default: the count is read after one week, and the default is
+decided at 200 runs or four weeks, whichever comes first, stated in runs and in requests. The operator accepted the
+drive supervisor's three proposals for the note (an owner may carry a model-id prefix, a reader on the host pages on
+the event, and this stated end) on 2026-11-27, as the review system relayed them: "Let's accept the other system's
+proposals. Please, proceed with the guide from your list."
+
 ## Open — undo removes only what the run made (F31, operator 2026-11-27)
 
 Undo restores a checkpoint with `git reset --hard` and `git clean -fd`, so it also removes a new file
@@ -6883,3 +6922,102 @@ command. No such record exists today.
 **Trigger:** a design note. Not 0.15.1.
 
 *Registered 2026-11-27, after def-427.*
+
+## Open — measure the reviewer's `--max-tool-calls 4000` fence
+
+The reviewer's child run (the `jichi` process that `jichi-harness review` / `review calibrate` /
+`review note` spawn) runs under `--max-tool-calls 4000`, a fence that bounds one independent review's
+tool calls. The 4000 is carried unchanged from the reference's own `review.sh`; neither the reference
+nor the port has a measurement or an incident behind it, so `docs/LIMITS.md` (section 6) registers it
+`unmeasured`.
+
+| Deferred | Detail |
+|---|---|
+| the reviewer's `--max-tool-calls 4000`: measured, or justified from a run that needed the fence | [details](#def-429) |
+
+<a id="def-429"></a>
+### def-429 — measure the reviewer's `--max-tool-calls 4000` fence
+
+**Why:** LIMITS rule 1 — a default limit states its source; the 4000 is `unmeasured` because it was
+inherited from the reference's review.sh, which also never measured it. A fence that has never been
+seen to fire (or to be needed) is a number with no distribution behind it.
+
+**Design:** open. The g1 switch-over (PLAN section 6) replays one live READY range through the real
+reviewer; its journal's tool-call count for a full independent review is the first data point. If real
+reviews comfortably fit under 4000, the number stands with a `measured:` source; if one approaches it,
+the fence's value and its firing (rule 4) are owed.
+
+**Trigger:** the g1 switch-over's first live-range replay, or an incident. Not 0.15.1.
+
+*Registered 2026-11-28, after def-428 (M1232, H14).*
+
+## Open — the stepwise push (push in steps)
+
+An oversized landing cannot cross the mirror push's size limits (8 MB per file version, 20 MB
+per push) as one push. The fallback designed for it (threadwork's report 18, D1-D7) was decided
+**not to build now** — the operator, with threadwork, 2026-12-04; it stays on the plan as
+deferred. P138 (F54, landed 2026-12-04) closed its neighbour (the plain `push backlog` stepwise
+push is now identity-judged per step); the automatic fallback is separate and unwritten.
+
+| Deferred | Detail |
+|---|---|
+| the stepwise push: an automatic fallback for a landing that exceeds the push's size limits | [details](#def-430) |
+
+<a id="def-430"></a>
+### def-430 — the stepwise push (automatic push in steps)
+
+**Why:** a measured landing of ~30 MB over 90 commits cannot cross the mirror push's limits in one
+push, so its stepwise fallback was designed (report 18, D1-D7: only for a total over 20 MiB with no
+file over 8 MiB and the keys clean; first-parent steps; the identity judged before step one; only
+main, under the tick's lock; a new key `host.pushStepsMaxMB`, absent = off). The landing ref of
+that design was retracted in the same report (a step moves `<prefix>/main`, never master).
+
+**Design:** as above, plus the open question the operator was asked and held: whether the fallback
+is wanted at all, and — if so — its number per drive. No code, no key, no driver.
+
+**Trigger:** the operator's word (the question of 2026-12-04 report 18), or the first landing
+measured over the push's size limits.
+
+*Registered 2026-12-04, after def-429; the deferral was decided by the operator with threadwork
+(supervision log, 08:09/08:14 +0100).*
+
+| the gate watcher's team-smoke wait on a system without /proc (FreeBSD, OpenBSD) | [details](#def-431) |
+
+<a id="def-431"></a>
+### def-431 — the gate watcher's team-smoke wait without /proc
+
+**Why:** the harness's gate watcher waits while the team's smoke tier runs, and finds that tier by each candidate
+process's working directory, read from `/proc/<pid>/cwd` (`src/harness/jc_hp_watchgate.c`). FreeBSD (no procfs by
+default) and OpenBSD have no such link, so there the wait never fires. Found by the 0.16.0 pre-cut FreeBSD 15.1 row
+(2026-12-07; `harness_gate_watch` cell 16, which now skips without `/proc`, saying why). The drives' host is Linux,
+so no drive is affected today.
+
+**Design:** ask the kernel another way where `/proc` is absent: `sysctl kern.proc.cwd` or `procstat -f` on FreeBSD,
+behind the watcher's existing shimmable host commands, with cell 16 then run there instead of skipped.
+
+**Trigger:** a drive host that is not Linux, or the next platform drive.
+
+| prompt_asset_peak near its bound on FreeBSD | [details](#def-432) |
+
+<a id="def-432"></a>
+### def-432 — prompt_asset_peak's resident-peak bound on FreeBSD
+
+**Why:** on the FreeBSD 15.1 row of 2026-12-07 the driver's resident-set growth for the 4 MB prompt asset read
+7,800 KB, then 1,396 KB, then passed, against a 1,024 KB bound. ru_maxrss is in kilobytes there, as on Linux
+(measured in the guest: 20 MiB touched read 22,668), so the readings are real, not a unit error. Whether FreeBSD
+keeps more of the asset resident than Linux, or the bound is simply tight for its allocator, is not measured.
+
+**Design:** measure the asset's read path on FreeBSD (which call reads it, and whether pages stay resident), then
+either fix the path or give the bound a measured FreeBSD value, with its source written beside it (docs/LIMITS.md).
+
+**Trigger:** the next FreeBSD row, or a report from a FreeBSD user.
+
+**2026-12-09 (REL-0160d): the instrument first.** On FreeBSD 15.1 ru_maxrss is not an exact high-water mark
+(tests/smoke/http_resp_cap.sh records 22 runs: baselines of 0, turns below what they wrote). Three runs of this
+driver on 2026-12-09 read a BASELINE of 0 in all three, so check 2 failed by its own guard and check 4 compared the
+peak with 0 (11,940 and 5,928 KB of "growth"; 640 KB in the third). A sampled reading can only fall short, so a
+low baseline inflates the difference and a low peak shrinks it: the 7,800 KB of 2026-12-07 above may be a short
+baseline, not a resident asset. Before measuring the read path, the design needs an exact peak on FreeBSD
+(procstat's or kvm's resident size, sampled by the wrapper, or a peak taken in-process), or the driver skips there
+as http_resp_cap does on a 0. REL-0160d added only the guard that a PEAK of 0 fails rather than passes.
+

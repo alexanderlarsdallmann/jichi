@@ -252,7 +252,7 @@ whole set). The ones a run actually uses:
 | `/context` | Show where the context budget went. |
 | `/compact` | Compress the conversation so a long run fits. |
 | `/clear` | Drop the conversation and start fresh. |
-| `/learn` | The lesson loop: `analyze` mines the logs, `apply` commits the draft. |
+| `/learn` | The **agent's** lesson loop -- draft, then `jichi learn apply`; [docs/LEARNING.md](LEARNING.md). Your own learning: `jichi guide learner`. |
 
 `jichi guide commands` prints this table — the compiled-in guide is the
 agent's ground truth for the same commands.

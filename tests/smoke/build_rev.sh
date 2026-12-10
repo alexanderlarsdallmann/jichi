@@ -62,7 +62,13 @@ the operator's machine: sudo make install)"
     # disagree with the text a human reads.
     _dj=$("$BIN" describe --output json 2>/dev/null \
           | sed -n 's/.*"build"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-    _vfull=$(sed -n 's/^build: //p' "$tmp/v")
+    # The FIRST `build: ` line is the stamp. A build mode adds lines of its own
+    # (`build: FAULT=1 (...)`, `build: NOFORK=1 (...)`), which say how the binary
+    # was built and are not part of what describe's "build" field carries. This
+    # read every such line, so on a FAULT=1 binary the two surfaces "disagreed"
+    # by the text of the second line (F47, seen when the whole tier was first
+    # run on a FAULT=1 build, 2026-12-03).
+    _vfull=$(sed -n 's/^build: //p' "$tmp/v" | sed -n 1p)
     if [ -n "$_dj" ] && [ "$_dj" = "$_vfull" ]; then
         t_ok "describe --output json reports the same build as --version"
     else

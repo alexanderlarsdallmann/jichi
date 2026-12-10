@@ -75,31 +75,46 @@ static void cfg_read_fence_key(const cJSON *root, const char *key, int *field,
             key, bad);
 }
 
-
-/* JICHI CHOOSES NO VENDOR. A provider the user NAMED gets its conventional
- * endpoint, because that is a convenience for a decision already taken. A
- * provider nobody named gets NULL -- there is no house vendor here.
- *
- * Until M709 this returned api.anthropic.com for anything that was not
- * "openai", so a fresh install with no config at all resolved to Anthropic and
- * `claude-opus-4-8`. M505 found exactly that, wrote it up, warned about it in
- * `doctor` -- and deliberately left the default in place, calling it "a
- * reporting defect, not a resolution one". It was a resolution defect: the
- * operator installed jichi on a second machine and was told, correctly, that it
- * was configured to spend money on a model nobody had chosen. */
-const char *jc_config_default_base(const char *provider)
+/* The same decision for a key that is a MARK on one entry of a list: `kinetic`
+ * on a user tool or an MCP server. The mark is what puts the kinetic gate in
+ * front of the tool, so:
+ *   absent      -> 0, not marked
+ *   readable    -> the value
+ *   unreadable  -> 1, MARKED, and one warning names the entry and the key.
+ * Until 2026-11-28 the third case was the lenient reader's fallback, 0:
+ * `"kinetic": "ture"` on a motor tool ran the motor under --auto, with no
+ * prompt and no audit line (tests/smoke/kinetic.sh scenario J). */
+static int cfg_read_guard_key(const cJSON *o, const char *key,
+                              const char *what, const char *name)
 {
-    if (provider == NULL || provider[0] == '\0') {
-        return NULL;
+    int v;
+
+    if (cJSON_GetObjectItem(o, key) == NULL) {
+        return 0;
     }
-    if (strcmp(provider, "openai") == 0) {
-        return "https://api.openai.com";
+    v = jc_json_get_bool_lenient(o, key, -2);
+    if (v != -2) {
+        return v ? 1 : 0;
     }
-    if (strcmp(provider, "anthropic") == 0) {
-        return "https://api.anthropic.com";
-    }
-    return NULL;
+    jc_logf(JC_LOG_WARN,
+            "config: %s \"%s\": \"%s\" has a value jichi cannot read as true "
+            "or false; it is read as true, the guarded side. Write true or "
+            "false.", what, (name != NULL && name[0] != '\0') ? name : "?", key);
+    return 1;
 }
+
+
+/* JICHI NAMES NO COMPANY'S HOST (the operator's decision of 2026-11-28).
+ *
+ * Until M709 a model entry with no address got api.anthropic.com, whatever it
+ * said. M709 kept an address for a provider the user NAMED, "a convenience for
+ * a decision already taken": `"provider": "openai"` without "apiBase" went to
+ * that vendor's own host. But "provider" is the wire dialect, and most
+ * endpoints that speak "openai" are not that company's. The function that did
+ * it, jc_config_default_base, is gone: an entry states its "apiBase", and
+ * jc_config_provider_problem below says so on every surface when it does not.
+ * Measured before the removal: 0 of 58 entries in the tree's configuration
+ * files and 0 of 37 in the operator's own relied on it. */
 
 /* NO HOUSE KEY (M718, plan D4). Until M718, `resolve_key` fell back to
  * OPENAI_API_KEY for "openai" and to ANTHROPIC_API_KEY for EVERYTHING ELSE -- an
@@ -195,14 +210,10 @@ static int is_vendor_endpoint(const char *url, const char *host)
     return 1;
 }
 
-const char *jc_config_convention_key_env(const char *provider,
-                                         const char *api_base)
+int jc_config_is_vendor_endpoint(const char *vendor, const char *api_base)
 {
-    const char *host = jc_config_vendor_host(provider);
-    if (host == NULL || !is_vendor_endpoint(api_base, host)) {
-        return NULL;
-    }
-    return jc_config_vendor_key_env(provider);
+    const char *host = jc_config_vendor_host(vendor);
+    return host != NULL && is_vendor_endpoint(api_base, host);
 }
 
 /* The sentence for a config that names no model at all -- doctor's FAIL, the
@@ -249,14 +260,26 @@ int jc_config_provider_problem(const struct jc_model_cfg *m, char *buf,
                       "guess it: \"openai\" for any OpenAI-compatible server "
                       "(a local server, LM Studio, Ollama, vLLM, a gateway), "
                       "\"anthropic\" for the Anthropic Messages API.";
-    if (m != NULL && m->provider != NULL &&
-        (strcmp(m->provider, "openai") == 0 ||
-         strcmp(m->provider, "anthropic") == 0)) {
-        return 0;
-    }
     name = (m == NULL) ? "(none)"
          : (m->name != NULL && m->name[0] != '\0') ? m->name
          : (m->model != NULL && m->model[0] != '\0') ? m->model : "(unnamed)";
+    if (m != NULL && m->provider != NULL &&
+        (strcmp(m->provider, "openai") == 0 ||
+         strcmp(m->provider, "anthropic") == 0)) {
+        /* The dialect is one jichi speaks. It still needs somewhere to speak
+         * it (2026-11-28): jichi supplies no company's address. */
+        if (m->api_base != NULL && m->api_base[0] != '\0') {
+            return 0;
+        }
+        if (buf != NULL && cap > 0) {
+            jc_snprintf(buf, cap, "model \"%s\" states no \"apiBase\". jichi "
+                        "names no company's address: add the address of your "
+                        "endpoint to the entry, for example \"apiBase\": "
+                        "\"http://localhost:1234/v1\" for a server on this "
+                        "machine, or your gateway's.", name);
+        }
+        return 1;
+    }
     if (buf != NULL && cap > 0) {
         if (m == NULL || m->provider == NULL || m->provider[0] == '\0') {
             jc_snprintf(buf, cap, "model \"%s\" names no provider. %s", name,
@@ -276,13 +299,9 @@ int jc_config_provider_problem(const struct jc_model_cfg *m, char *buf,
  * model. If the config names no model, the config names no model, and every
  * surface says so instead of inventing one (M709). */
 
-/* Resolve the API key: prefer a literal "apiKey", else getenv("apiKeyEnv"),
- * else the named vendor's conventional variable -- and that one ONLY when
- * `api_base` is the vendor's own endpoint (M718; jc_config_convention_key_env).
- * *from_convention is set to 1 when the last case supplied the key. */
-static char *resolve_key(const cJSON *model, const char *provider,
-                         const char *api_base, int *from_convention,
-                         struct jc_arena *a)
+/* Resolve the API key: a literal "apiKey", else the variable "apiKeyEnv"
+ * names. Nothing else. */
+static char *resolve_key(const cJSON *model, struct jc_arena *a)
 {
     const char *literal;
     const char *env_name;
@@ -299,19 +318,11 @@ static char *resolve_key(const cJSON *model, const char *provider,
             return jc_arena_strdup(a, val);
         }
     }
-    /* Provider conventions -- only for the named vendor's own endpoint (M718).
-     * This used to be `openai ? OPENAI_API_KEY : ANTHROPIC_API_KEY`, sent
-     * wherever the entry pointed. */
-    env_name = jc_config_convention_key_env(provider, api_base);
-    if (env_name != NULL) {
-        val = getenv(env_name);
-        if (val != NULL && val[0] != '\0') {
-            if (from_convention != NULL) {
-                *from_convention = 1;
-            }
-            return jc_arena_strdup(a, val);
-        }
-    }
+    /* NO KEY BY CONVENTION (the operator's decision of 2026-11-28). Until
+     * M718 this was `openai ? OPENAI_API_KEY : ANTHROPIC_API_KEY`, sent
+     * wherever the entry pointed; M718 kept it for the named vendor's own
+     * endpoint only. It is gone: an environment variable is a key when the
+     * configuration NAMES it, and never because of what it is called. */
     return NULL;
 }
 
@@ -420,6 +431,7 @@ void jc_config_merge_json(cJSON *base, const cJSON *overlay)
 static cJSON *config_parse_file(const char *path, struct jc_arena *a)
 {
     char *text;
+    jc_size text_len = 0;
     cJSON *root;
     struct stat st;
     if (!jc_file_exists(path)) {
@@ -460,7 +472,7 @@ static cJSON *config_parse_file(const char *path, struct jc_arena *a)
         }
         return NULL;
     }
-    if (jc_read_file(path, &text, NULL, a) != JC_OK) {
+    if (jc_read_file(path, &text, &text_len, a) != JC_OK) {
         /* Present but unreadable: name the cause here, at the chokepoint that
          * knows it (a regular config jc_read_file refused -- permission, over
          * JC_READ_FILE_MAX, a simulated JC_FAULT_READ -- since the DIRECTORY
@@ -472,6 +484,17 @@ static cJSON *config_parse_file(const char *path, struct jc_arena *a)
          * keeps M198's message, emitted there), so that re-check is dead and
          * was removed rather than left as an unreachable fallback. */
         jc_logf(JC_LOG_ERROR, "config file unreadable: %s", path);
+        return NULL;
+    }
+    /* A 0-byte config is not malformed JSON, it is empty, and the message
+     * says which (card [115]). The operator decided in SV:1128 that the
+     * refusal and the exit code STAY -- an empty global config keeps
+     * refusing and is not read as absent -- and only the text changes: the
+     * M1114-b pattern, each shape its true text. A file of whitespace or
+     * comments only has bytes, so it is still "malformed" below. */
+    if (text_len == 0) {
+        jc_logf(JC_LOG_ERROR, "config file is empty (0 bytes): %s -- write {} "
+                "or remove it", path);
         return NULL;
     }
     /* JSONC, because that is what the documentation has always shown. Fifteen
@@ -561,7 +584,12 @@ static unsigned parse_roles(const cJSON *model)
  * (explicitly disabled); otherwise the whole number of seconds. */
 static long clamp_timeout(double v)
 {
-    long n = (long)v;
+    /* A config can say 1e300. The conversion of such a double to long is
+     * undefined (finding F28 of the review of 2026-11-24): a sanitizer build
+     * reported it here for timeouts.connect, and on x86-64 the value became
+     * LONG_MIN, read as "unset". The clamp makes it LONG_MAX, a timeout that
+     * never fires, which is what a number that large asks for. */
+    long n = jc_json_clamp_long(v);
     return n < 0 ? -1 : n;
 }
 
@@ -623,8 +651,7 @@ static void parse_model(const cJSON *model, struct jc_model_cfg *out,
     out->model = (s != NULL) ? jc_arena_strdup(a, s) : NULL;
 
     s = jc_json_get_str(model, "apiBase", NULL);
-    out->api_base = jc_arena_strdup(a, s != NULL ? s
-                                     : jc_config_default_base(prov));
+    out->api_base = (s != NULL && s[0] != '\0') ? jc_arena_strdup(a, s) : NULL;
 
     s = jc_json_get_str(model, "name", NULL);
     out->name = (s != NULL) ? jc_arena_strdup(a, s) : NULL;
@@ -632,8 +659,7 @@ static void parse_model(const cJSON *model, struct jc_model_cfg *out,
     s = jc_json_get_str(model, "description", NULL);
     out->description = (s != NULL) ? jc_arena_strdup(a, s) : NULL;
 
-    out->api_key = resolve_key(model, prov, out->api_base,
-                               &out->api_key_convention, a);
+    out->api_key = resolve_key(model, a);
     {
         const char *lit = jc_json_get_str(model, "apiKey", NULL);
         const char *envn = jc_json_get_str(model, "apiKeyEnv", NULL);
@@ -795,7 +821,8 @@ static void push_mcp_server(struct jc_config *out, const cJSON *srv,
     parse_policy_field(srv, "autoApprove", &cfg.auto_approve,
                        &cfg.auto_approve_all, a);
     parse_policy_field(srv, "deny", &cfg.deny, &cfg.deny_all, a);
-    cfg.kinetic = jc_json_get_bool_lenient(srv, "kinetic", 0); /* M163a */
+    /* M163a; def-415: an unreadable mark is read as kinetic. */
+    cfg.kinetic = cfg_read_guard_key(srv, "kinetic", "MCP server", cfg.name);
 
     if (cfg.name == NULL || cfg.name[0] == '\0') {
         jc_logf(JC_LOG_WARN, "mcpServers: skipping entry with no name");
@@ -948,7 +975,7 @@ static void push_user_tool(struct jc_config *out, const cJSON *t,
     parse_env_object(jc_json_get_obj(t, "env"), &cfg.env, a);
     cfg.timeout = jc_json_clamp_long(jc_json_get_num(t, "timeout", 0.0));
     cfg.readonly = jc_json_get_bool_lenient(t, "readonly", 0);
-    cfg.kinetic = jc_json_get_bool_lenient(t, "kinetic", 0);
+    cfg.kinetic = cfg_read_guard_key(t, "kinetic", "tool", cfg.name);
     if (cfg.kinetic && cfg.readonly) {
         /* A tool that actuates hardware is never a safe read. (M163a) */
         jc_logf(JC_LOG_WARN, "config: tool \"%s\" is kinetic; ignoring "
@@ -1062,6 +1089,329 @@ static void parse_hooks(struct jc_config *out, const cJSON *hooks,
     }
 }
 
+int jc_config_find_parent_project(char *out, jc_size cap)
+{
+    char dir[1024];
+    char probe[1100];
+    const char *home = jc_home_dir();
+    int level;
+
+    if (out == NULL || cap == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (jc_path_resolve(".", dir, sizeof dir) != JC_OK) {
+        return 0;
+    }
+    for (level = 0; level < 40; level++) {
+        char *slash = strrchr(dir, '/');
+        static const char *const NAMES[] = { "local/config.json",
+                                             ".jichi/config.json" };
+        int k;
+
+        if (slash == NULL || slash == dir) {
+            return 0;                       /* the root: nothing above */
+        }
+        *slash = '\0';                      /* one directory up */
+        if (home != NULL && strcmp(dir, home) == 0) {
+            return 0;                       /* the home directory is no project */
+        }
+        for (k = 0; k < 2; k++) {
+            int w = jc_snprintf(probe, sizeof probe, "%s/%s", dir, NAMES[k]);
+            if (w > 0 && w < (int)sizeof probe && jc_file_exists(probe)) {
+                w = jc_snprintf(out, cap, "%s", probe);
+                if (w < 0 || w >= (int)cap) {
+                    out[0] = '\0';          /* a cut path is another path */
+                    return 0;
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* --- `config origin` ---------------------------------------------------------- */
+
+/* Does this key's NAME say that its value is a secret? */
+static int origin_key_is_secret(const char *key)
+{
+    static const char *const WORDS[] = { "key", "token", "secret", "password" };
+    char low[96];
+    jc_size n = strlen(key);
+    jc_size i;
+
+    if (n >= sizeof low) {
+        n = sizeof low - 1;
+    }
+    for (i = 0; i < n; i++) {
+        low[i] = (char)tolower((unsigned char)key[i]);
+    }
+    low[n] = '\0';
+    if (n >= 3 && strcmp(low + n - 3, "env") == 0) {
+        return 0;   /* apiKeyEnv: a variable's name, not a key */
+    }
+    for (i = 0; i < sizeof WORDS / sizeof WORDS[0]; i++) {
+        if (strstr(low, WORDS[i]) != NULL) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A value, short enough for one line. ASCII only, so a cut never splits a
+ * character. */
+static void origin_value(struct jc_sb *out, const char *key, const cJSON *v)
+{
+    if (v == NULL) {
+        jc_sb_append(out, "(nothing)");
+    } else if (cJSON_IsString(v) && v->valuestring != NULL) {
+        const char *s = v->valuestring;
+        char buf[72];
+        jc_size i = 0;
+
+        if (origin_key_is_secret(key)) {
+            jc_sb_append(out, "(set, not shown)");
+            return;
+        }
+        for (; s[i] != '\0' && i + 1 < sizeof buf - 3; i++) {
+            buf[i] = ((unsigned char)s[i] >= 0x20 && (unsigned char)s[i] < 0x7f)
+                         ? s[i] : '?';
+        }
+        buf[i] = '\0';
+        jc_sb_append(out, "\"");
+        jc_sb_append(out, buf);
+        jc_sb_append(out, s[i] != '\0' ? "...\"" : "\"");
+    } else if (cJSON_IsBool(v)) {
+        jc_sb_append(out, cJSON_IsTrue(v) ? "true" : "false");
+    } else if (cJSON_IsNumber(v)) {
+        char *txt = cJSON_PrintUnformatted(v);
+        jc_sb_append(out, txt != NULL ? txt : "?");
+        free(txt);
+    } else if (cJSON_IsArray(v)) {
+        const cJSON *it;
+        int n = cJSON_GetArraySize(v);
+        int shown = 0;
+
+        jc_sb_append_fmt(out, "[%d", n);
+        /* The entries' names, where they have one (models, docs, ...). */
+        for (it = v->child; it != NULL && shown < 8; it = it->next) {
+            const char *nm = cJSON_IsObject(it) ? jc_json_get_str(it, "name", NULL)
+                                                : NULL;
+            if (nm == NULL) {
+                break;
+            }
+            jc_sb_append(out, shown == 0 ? ": " : ", ");
+            jc_sb_append(out, nm);
+            shown++;
+        }
+        jc_sb_append(out, (shown > 0 && shown < n) ? ", ...]" : "]");
+    } else if (cJSON_IsObject(v)) {
+        jc_sb_append_fmt(out, "{%d setting(s)}", cJSON_GetArraySize(v));
+    } else {
+        jc_sb_append(out, "null");
+    }
+}
+
+static void origin_line(struct jc_sb *out, const char *key, const cJSON *v,
+                        const char *from)
+{
+    jc_sb_append_fmt(out, "  %s = ", key);
+    origin_value(out, key, v);
+    jc_sb_append(out, "   <- ");
+    jc_sb_append(out, from);
+    jc_sb_append(out, "\n");
+}
+
+jc_status jc_config_origins(const char *path_or_null, const char *only_key,
+                            struct jc_sb *out, struct jc_arena *a)
+{
+    char path[1024];
+    char ppath[1024];
+    const char *jcenv = getenv("JC_CONFIG");
+    int explicit_path = (path_or_null != NULL && path_or_null[0] != '\0') ||
+                        (jcenv != NULL && jcenv[0] != '\0');
+    cJSON *g = NULL;        /* the global file, or the one explicit file      */
+    cJSON *p = NULL;        /* the project file as written                    */
+    cJSON *pa = NULL;       /* ... and what of it applies (== p when trusted) */
+    cJSON *narrow = NULL;   /* an untrusted file's tighten-only settings      */
+    struct jc_vec ignored;
+    int trusted = 1;
+    int printed = 0;
+    const cJSON *it;
+
+    if (out == NULL) {
+        return JC_ERR_INVALID;
+    }
+    ppath[0] = '\0';
+    jc_vec_init(&ignored, sizeof(char *));
+
+    if (explicit_path) {
+        resolve_path(path_or_null, path, sizeof path);
+        g = config_parse_file(path, a);
+        jc_sb_append_fmt(out, "files read:\n  %s   (given with --config or "
+                         "$JC_CONFIG)\n  the global file (~/.jichi) and a "
+                         "project file are NOT read: an explicit file replaces "
+                         "both.\n", path);
+    } else {
+        jc_snprintf(path, sizeof path, "%s/.jichi", jc_home_dir());
+        if (jc_file_exists("local/config.json")) {
+            jc_snprintf(ppath, sizeof ppath, "%s", "local/config.json");
+        } else if (jc_file_exists(".jichi/config.json")) {
+            jc_snprintf(ppath, sizeof ppath, "%s", ".jichi/config.json");
+        }
+        g = jc_file_exists(path) ? config_parse_file(path, a) : NULL;
+        p = (ppath[0] != '\0') ? config_parse_file(ppath, a) : NULL;
+        if (p != NULL) {
+            char abs[1024];
+            char sha[JC_SHA256_HEX_LEN + 1];
+            char *raw = NULL;
+            jc_size rawlen = 0;
+
+            sha[0] = '\0';
+            if (jc_path_resolve(ppath, abs, sizeof abs) != JC_OK) {
+                jc_snprintf(abs, sizeof abs, "%s", ppath);
+            }
+            if (jc_read_file(ppath, &raw, &rawlen, a) == JC_OK && raw != NULL) {
+                jc_sha256_hex(raw, rawlen, sha);
+            }
+            trusted = (sha[0] != '\0' && jc_cfgtrust_is_trusted(abs, sha));
+            pa = config_json_dup(p);
+            if (!trusted && pa != NULL) {
+                narrow = cJSON_CreateObject();
+                jc_cfgtrust_filter(pa, narrow, &ignored, a);
+            }
+        }
+        jc_sb_append(out, "files read:\n");
+        if (g != NULL) {
+            jc_sb_append_fmt(out, "  global   %s\n", path);
+        } else {
+            jc_sb_append_fmt(out, "  global   (none: %s is not there or "
+                             "could not be read)\n", path);
+        }
+        if (p != NULL && trusted) {
+            jc_sb_append_fmt(out, "  project  %s   (trusted)\n", ppath);
+        } else if (p != NULL) {
+            jc_sb_append_fmt(out, "  project  %s   (NOT trusted: only its safe "
+                             "settings apply; `jichi trust` applies the rest)"
+                             "\n", ppath);
+        } else {
+            char up[1024];
+            jc_sb_append(out, "  project  (none in this directory: "
+                         "local/config.json or .jichi/config.json)\n");
+            if (jc_config_find_parent_project(up, sizeof up)) {
+                jc_sb_append_fmt(out, "  a parent directory has a project "
+                                 "file, %s -- it is NOT read from here; start "
+                                 "jichi in that directory to use it.\n", up);
+            }
+        }
+        if (strcmp(ppath, "local/config.json") == 0 &&
+            jc_file_exists(".jichi/config.json")) {
+            jc_sb_append(out, "  .jichi/config.json is not read: "
+                         "local/config.json is there and is used instead.\n");
+        }
+    }
+    jc_sb_append(out, "keys set by a file (the value in effect <- where it "
+                 "comes from):\n");
+
+    /* The global file's keys, in its order ... */
+    for (it = (g != NULL) ? g->child : NULL; it != NULL; it = it->next) {
+        const cJSON *pv;
+        const cJSON *pr;
+        if (it->string == NULL ||
+            (only_key != NULL && strcmp(only_key, it->string) != 0)) {
+            continue;
+        }
+        printed++;
+        if (explicit_path) {
+            origin_line(out, it->string, it, "the file given with --config");
+            continue;
+        }
+        pv = (pa != NULL) ? cJSON_GetObjectItemCaseSensitive(pa, it->string) : NULL;
+        pr = (p != NULL) ? cJSON_GetObjectItemCaseSensitive(p, it->string) : NULL;
+        if (pv != NULL && cJSON_IsArray(pv) && cJSON_IsArray(it)) {
+            cJSON *both = cJSON_CreateArray();
+            const cJSON *e;
+            char from[160];
+            int w;
+
+            for (e = pv->child; e != NULL && both != NULL; e = e->next) {
+                cJSON_AddItemToArray(both, config_json_dup(e));
+            }
+            for (e = it->child; e != NULL && both != NULL; e = e->next) {
+                cJSON_AddItemToArray(both, config_json_dup(e));
+            }
+            w = jc_snprintf(from, sizeof from, "both: the project's %d first, "
+                            "then the global file's %d",
+                            cJSON_GetArraySize(pv), cJSON_GetArraySize(it));
+            if (w < 0 || w >= (int)sizeof from) {
+                jc_snprintf(from, sizeof from, "%s", "both");
+            }
+            origin_line(out, it->string, both, from);
+            cJSON_Delete(both);
+        } else if (pv != NULL) {
+            struct jc_sb from;
+            jc_sb_init(&from);
+            jc_sb_append(&from, "project (replaces the global file's ");
+            origin_value(&from, it->string, it);
+            jc_sb_append(&from, ")");
+            origin_line(out, it->string, pv, from.data);
+            jc_sb_free(&from);
+        } else if (pr != NULL && narrow != NULL &&
+                   cJSON_GetObjectItemCaseSensitive(narrow, it->string) != NULL) {
+            origin_line(out, it->string, it,
+                        "global (the project file is not trusted: its value "
+                        "applies only where it is stricter)");
+        } else if (pr != NULL) {
+            origin_line(out, it->string, it,
+                        "global (the project's value is withheld until "
+                        "`jichi trust`)");
+        } else {
+            origin_line(out, it->string, it, "global");
+        }
+    }
+    /* ... then the keys only the project file has. */
+    for (it = (p != NULL) ? p->child : NULL; it != NULL; it = it->next) {
+        const cJSON *pv;
+        if (it->string == NULL ||
+            (g != NULL && cJSON_GetObjectItemCaseSensitive(g, it->string) != NULL) ||
+            (only_key != NULL && strcmp(only_key, it->string) != 0)) {
+            continue;
+        }
+        printed++;
+        pv = (pa != NULL) ? cJSON_GetObjectItemCaseSensitive(pa, it->string) : NULL;
+        if (pv != NULL) {
+            origin_line(out, it->string, pv, "project");
+        } else if (narrow != NULL &&
+                   cJSON_GetObjectItemCaseSensitive(narrow, it->string) != NULL) {
+            origin_line(out, it->string, it,
+                        "project, only where it is stricter than the default "
+                        "(the file is not trusted)");
+        } else {
+            origin_line(out, it->string, NULL,
+                        "not applied: in the project file, withheld until "
+                        "`jichi trust`");
+        }
+    }
+    if (only_key != NULL && printed == 0) {
+        jc_sb_append_fmt(out, "  %s is in no file that was read: its built-in "
+                         "default is in effect.\n", only_key);
+    } else if (only_key == NULL) {
+        jc_sb_append(out, "A key that is not listed is in no file: its "
+                     "built-in default is in effect.\n");
+    }
+    jc_sb_append(out, "This reports the FILES. A flag on the command line, or "
+                 "a preset such as lowResource, can change a value after they "
+                 "are read; `jichi doctor` shows what a run would use.\n");
+
+    if (g != NULL) cJSON_Delete(g);
+    if (p != NULL) cJSON_Delete(p);
+    if (pa != NULL) cJSON_Delete(pa);
+    if (narrow != NULL) cJSON_Delete(narrow);
+    jc_vec_free(&ignored);
+    return JC_OK;
+}
+
 /* Shared loader for jc_config_load (file-based) and jc_config_load_json
  * (inline text). When `inline_json` is non-NULL it is parsed as THE config --
  * a single explicit source, no global/project merge -- and the file-discovery
@@ -1151,6 +1501,8 @@ static jc_status config_load_impl(const char *path_or_null,
     jc_vec_init(&out->sound.play_args, sizeof(char *));  /* M163b */
     jc_vec_init(&out->sound.record_args, sizeof(char *));
     jc_vec_init(&out->instructions, sizeof(char *));
+    jc_vec_init(&out->commit_trailers, sizeof(char *));
+    jc_vec_init(&out->commit_trailers_unique, sizeof(char *));
     jc_vec_init(&out->edit_scope, sizeof(char *));
     jc_vec_init(&out->ignore_dirs, sizeof(char *));
     jc_vec_init(&out->design_docs, sizeof(char *));
@@ -1327,6 +1679,11 @@ static jc_status config_load_impl(const char *path_or_null,
             have_p = 1;
         }
         have_g = jc_file_exists(path);
+        if (!have_p) {
+            /* G2: say (elsewhere) when a parent directory has the file. */
+            (void)jc_config_find_parent_project(out->parent_project_config,
+                                                sizeof out->parent_project_config);
+        }
         if (!have_g && !have_p) {
             jc_logf(JC_LOG_DEBUG, "no config file; using defaults");
             out->from_defaults = 1;
@@ -1709,6 +2066,11 @@ static jc_status config_load_impl(const char *path_or_null,
         }
         parse_str_array(jc_json_get_obj(root, "instructions"),
                         &out->instructions, a);
+        /* P89: the commit tool's trailers; absent = empty = nothing added. */
+        parse_str_array(jc_json_get_obj(root, "commitTrailers"),
+                        &out->commit_trailers, a);
+        parse_str_array(jc_json_get_obj(root, "commitTrailersUnique"),
+                        &out->commit_trailers_unique, a);
         out->verify = jc_json_dup_str(root, "verify", a);
         out->verify_kind = jc_json_dup_str(root, "verifyKind", a);
         out->test_command = jc_json_dup_str(root, "testCommand", a);
@@ -2164,6 +2526,28 @@ static jc_status config_load_impl(const char *path_or_null,
                                 "\"refuse\"); \"warn\" is in effect", dm);
                     }
                 }
+                /* def-415: strictness.unreadableFence, warn (the default) or
+                 * refuse. Read as dirtyDispatch is: a real word wins, and a
+                 * word that is neither is said aloud while warn stays in
+                 * effect. There is no "off": the reading of an unreadable
+                 * fence value is strict in every case, and a report that can
+                 * be switched off is the silence the decision ended. */
+                {
+                    const char *uf = jc_json_get_str(st, "unreadableFence",
+                                                     NULL);
+                    if (uf != NULL && uf[0] != '\0') {
+                        if (jc_ci_eq(uf, "warn")) {
+                            out->strictness.unreadable_fence = 0;
+                        } else if (jc_ci_eq(uf, "refuse")) {
+                            out->strictness.unreadable_fence = 1;
+                        } else {
+                            jc_logf(JC_LOG_WARN,
+                                    "config: strictness.unreadableFence "
+                                    "\"%s\" is unknown (expect \"warn\" or "
+                                    "\"refuse\"); \"warn\" is in effect", uf);
+                        }
+                    }
+                }
             }
         }
         /* M-L2: the dead-stream fence lives in the same "timeouts" block but is
@@ -2298,6 +2682,8 @@ void jc_config_free(struct jc_config *c)
     jc_vec_free(&c->permissions.allow);
     jc_vec_free(&c->permissions.deny);
     jc_vec_free(&c->instructions);
+    jc_vec_free(&c->commit_trailers);
+    jc_vec_free(&c->commit_trailers_unique);
     jc_vec_free(&c->edit_scope);
     jc_vec_free(&c->ignore_dirs);
     jc_vec_free(&c->parallel_metric_pins);   /* M875 */
@@ -2310,6 +2696,25 @@ void jc_config_free(struct jc_config *c)
 int jc_config_model_count(const struct jc_config *c)
 {
     return (int)c->models.len;
+}
+
+/* F44: how many entries NAME a model. The built-in configuration holds one
+ * empty entry (no name, no model id, no address), which is a slot and not a
+ * model: a listing or a count that includes it describes a model that does
+ * not exist. */
+int jc_config_named_model_count(const struct jc_config *c)
+{
+    jc_size i;
+    int n = 0;
+    for (i = 0; i < c->models.len; i++) {
+        const struct jc_model_cfg *m =
+            (const struct jc_model_cfg *)jc_vec_at(
+                (struct jc_vec *)&c->models, i);
+        if (m->model != NULL && m->model[0] != '\0') {
+            n++;
+        }
+    }
+    return n;
 }
 
 struct jc_model_cfg *jc_config_model_at(struct jc_config *c, int i)

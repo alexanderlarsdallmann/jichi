@@ -22,7 +22,7 @@
 # verb and are RED for exactly that reason (rc 2 instead of 0/1/2, and the
 # push.log lines they assert -- `backlog: ...` -- are absent).
 #
-# WHAT IS CHECKED -- 10 cells, one t_ok/t_fail each:
+# WHAT IS CHECKED -- 12 cells, one t_ok/t_fail each:
 #   1. usage: `push backlog` with no TIP -> exit 2, a `usage:` line on
 #      stderr (the port: `usage: push backlog TIP...`).
 #   2. a TIP not on push.git's local main -> exit 1, a
@@ -90,6 +90,28 @@
 #      RED on the unfixed tree: the 10th positional fills main's
 #      `push_extra[8]` and is refused LOUDLY -- `jichi-harness: unexpected
 #      argument '<t10>' after command 'push'`, exit 2, nothing pushed.
+#   11. the time zone of the log's lines (F55). Every `backlog:` line of
+#      push.log begins with a stamp in the reference's shape, `date '+%F %T
+#      %z'`. The port computed the offset as the difference between a time
+#      and itself, so every line said +0000, with the LOCAL time before it:
+#      wrong by an hour in winter and two in summer against any other
+#      record. Seen 2026-12-04 in one push.log, in one second: `07:36:25
+#      +0100 push: end` from the tick and `07:36:25 +0000 backlog: push`.
+#      Assert, with the refused TIP of cell 2 (one stamped line, nothing
+#      pushed) under two zones, so that no constant can pass: under
+#      TZ=XXX-5:30 the line's offset is +0530, under TZ=UTC0 it is +0000.
+#   12. the identity check's misconfig arm (M1272, card [216]): the config's
+#      host.pushIdentity is refuse but the config has NO host.ledgerAddress
+#      (and no host.ledgerModels), and the TIP is a VALID on-main
+#      fast-forward of the remote's main (cell 10's tip10_5; the remote and
+#      push.git's tracking ref reset back to cell 10's base): checks 1-3
+#      pass and the run reaches the identity check, which is a config
+#      misconfig, not a commit refusal -> exit 2 (NOT the 1 the refuse /
+#      key / size arms take -- the backlog caller's irc==2->2 mapping is the
+#      load-bearing number), stderr names the missing key and says nothing
+#      is pushed, the remote is unmoved, no step completed, and push.log
+#      carries the caller's `backlog: the identity check refused <t> ...
+#      : stop` line.
 #
 # THE FIXTURE. Under $SMOKE_TMP: an init-built rehearsal (src ->
 # `init rehearsal`, the team/mirror/standin/recs layout; mirror fetch
@@ -114,7 +136,7 @@
 
 command -v git >/dev/null 2>&1 || t_skip "git not available"
 
-t_plan 10
+t_plan 12
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -139,7 +161,7 @@ KEYCANARY=$(od -An -N20 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n'); [ -n "$KEY
 # A fixture failure emits one t_fail per cell so the plan stays honest.
 fixture_fail() {
     _ff_n=0
-    while [ "$_ff_n" -lt 10 ]; do
+    while [ "$_ff_n" -lt 12 ]; do
         _ff_n=$((_ff_n + 1))
         t_fail "$_ff_n: fixture failed: $1"
     done
@@ -660,6 +682,85 @@ elif ! runlog SMOKE-RUN-10 | grep -qF "backlog: done"; then
     t_fail "10: the 10-step run has no \`backlog: done\` (it must print only after ALL ten steps): $(runlog SMOKE-RUN-10 | head_bytes 240)"
 else
     t_ok "10: the 10-TIP run (M1151 defect b) -- 10 ascending tips passed oldest-first: exit 0, the remote's main ends at tip10, push.log carries TEN \`backlog: push\` lines and \`backlog: done\`: no positional is dropped (the tips[8] cap) or refused as \`unexpected argument\` (the push_extra[8] cap)"
+fi
+
+# --- 11: the time zone of the log's lines (F55) --------------------------------
+zone11() {  # zone11 TZ MARK -- the offset of the last backlog line of one refused run
+    echo "$2" >> "$LOG"
+    TZ="$1" "$HBIN" push backlog --config "$tmp/cfg.json" "$ext" \
+        < /dev/null > "$tmp/b11" 2> "$tmp/b11.err"
+    runlog "$2" | sed -n 's/^[0-9-]* [0-9:]* \([+-][0-9]*\) backlog: .*/\1/p' | tail -n 1
+}
+z11a=$(zone11 'XXX-5:30' SMOKE-RUN-11a)
+z11b=$(zone11 'UTC0' SMOKE-RUN-11b)
+# What each must be comes from date(1) under the same TZ: a second route to the offset, and no
+# literal offset in an assertion (tz_pin_lint). Five and a half hours east, and zero.
+want11a=$(TZ='XXX-5:30' date +%z 2>/dev/null)
+want11b=$(TZ='UTC0' date +%z 2>/dev/null)
+if [ -z "$want11a" ] || [ "$want11a" = "$want11b" ]; then
+    t_fail "11: the instrument cannot tell: date +%z gives [$want11a] under TZ=XXX-5:30 and [$want11b] under TZ=UTC0, which should differ"
+elif [ "$z11a" = "$want11a" ] && [ "$z11b" = "$want11b" ]; then
+    t_ok "11: the log's lines carry the zone the process runs in: $z11a under TZ=XXX-5:30 and $z11b under TZ=UTC0, as date +%z says for each"
+else
+    t_fail "11: a backlog line written under TZ=XXX-5:30 carries the offset [$z11a] (date +%z says $want11a) and one under TZ=UTC0 [$z11b] (date +%z says $want11b) -- the line's time is local and its zone is not: $(runlog SMOKE-RUN-11a | head -n 1 | head_bytes 120)"
+fi
+
+# --- 12: the identity check's misconfig arm (M1272, card [216]) ---------------
+# The config's host.pushIdentity is refuse but the config has NO
+# host.ledgerAddress (and no host.ledgerModels): a config misconfig, not a
+# commit refusal. The TIP is a VALID on-main fast-forward of the remote's
+# main, so checks 1-3 pass and the run reaches the identity check:
+# judge_tip's no-ledgerAddress arm -> return 2, and the caller's
+# `return irc == 2 ? 2 : 1` mapping must carry the 2 through `push backlog`
+# (the load-bearing number: the refuse / key / size arms all take 1).
+# Reuses cell 10's fixture state -- no re-commit, no re-clone: $tip10_5 is
+# already a commit on push.git's local <prefix>/main. Cell 10's OWN run left
+# the remote (the standin) at tip10_10, past tip10_5, so the driver resets it
+# back to $base10 (a --force push to the bare stand-in -- the driver's own
+# instrument, the idiom of cells 3/7/10, as cell 10's setup did) and re-seeds
+# push.git's tracking ref to it: the cell-10 shape base10 < tip10_5 holds
+# again, and checks 1-3 pass for tip10_5.
+git -C "$tmp/dir/mirror.git" push -q --force "$tmp/dir/standin.git" \
+    "$base10:refs/heads/$PFX/main" < /dev/null > "$tmp/c12seed" 2>&1 \
+    || fixture_fail "c12 remote reset: $(tr '\n' ' ' < "$tmp/c12seed" | head_bytes 160)"
+git -C "$PH/push.git" update-ref "refs/remotes/origin/$PFX/main" "$base10" \
+    || fixture_fail "c12 tracking seed"
+# Shape sanity (a fixture error, not an assertion on the port): the remote +
+# tracking ref at the base, tip10_5 on push.git's local main ahead of it.
+[ "$(remote_main)" = "$base10" ] || fixture_fail "c12 shape remote-at-base"
+git -C "$PH/push.git" merge-base --is-ancestor "$base10" "$tip10_5" \
+    || fixture_fail "c12 shape base < tip"
+git -C "$PH/push.git" merge-base --is-ancestor "$tip10_5" "refs/heads/$PFX/main" \
+    || fixture_fail "c12 shape tip-on-main"
+cat > "$tmp/cfgidm.json" <<EOF
+{"dir":"$tmp/dir",
+"modelKeyFile":"$tmp/kfile","gitTokenFile":"$tmp/tokfile",
+"drive":{"branchPrefix":"$PFX","gitName":"Harness Test","gitEmail":"harness-test@example.com"},
+"host":{"pushHome":"$PH","image":"jichi-drive:test","pushIdentity":"refuse"}}
+EOF
+printf 'SMOKE-RUN-12\n' >> "$LOG"
+rm_before12=$(remote_main)
+"$HBIN" push backlog --config "$tmp/cfgidm.json" "$tip10_5" \
+    < /dev/null > "$tmp/b12" 2> "$tmp/b12.err"
+rc12=$?
+rm_after12=$(remote_main)
+npush12=$(runlog SMOKE-RUN-12 | grep -cF "backlog: push")
+if [ "$rc12" -ne 2 ]; then
+    t_fail "12: with host.pushIdentity=refuse and no host.ledgerAddress, \`push backlog\` of a valid on-main fast-forward TIP exited $rc12 (want 2 -- the config-misconfig class; the 1 the refuse and key/size arms take is NOT this -- the caller's irc==2->2 mapping is the load-bearing number): $(tr '\n' ' ' < "$tmp/b12.err" | head_bytes 200)"
+elif ! grep -q "host.ledgerAddress" "$tmp/b12.err"; then
+    t_fail "12: the misconfig refusal does not name the missing key on stderr (want host.ledgerAddress): $(tr '\n' ' ' < "$tmp/b12.err" | head_bytes 240)"
+elif ! grep -q "nothing is pushed" "$tmp/b12.err"; then
+    t_fail "12: the arm's own words are missing from stderr (want 'nothing is pushed' -- refuse() prints them): $(tr '\n' ' ' < "$tmp/b12.err" | head_bytes 240)"
+elif [ "$rm_before12" != "$base10" ] || [ "$rm_after12" != "$base10" ]; then
+    t_fail "12: something was pushed: the remote's main moved ($rm_before12 -> $rm_after12, want it still at $base10)"
+elif runlog SMOKE-RUN-12 | grep -qF "the remote's" || runlog SMOKE-RUN-12 | grep -qF "backlog: done"; then
+    t_fail "12: a step COMPLETED in push.log (a \`the remote's ...\` or \`backlog: done\` line) although the run was refused for its config: $(runlog SMOKE-RUN-12 | head_bytes 240)"
+elif [ "$npush12" != "1" ]; then
+    t_fail "12: push.log carries $npush12 \`backlog: push\` lines for the run (want exactly one: the step's opening line, logged before the identity check, and nothing past it -- no step ran): $(runlog SMOKE-RUN-12 | head_bytes 240)"
+elif ! runlog SMOKE-RUN-12 | grep -qF "backlog: the identity check refused"; then
+    t_fail "12: push.log has no \`backlog: the identity check refused <t> ...: stop\` line for the run (the caller's stop line): $(runlog SMOKE-RUN-12 | head_bytes 240)"
+else
+    t_ok "12: the identity check's misconfig arm -- with pushIdentity refuse and no host.ledgerAddress, \`push backlog\` of a valid on-main fast-forward TIP is exit 2 (not 1), stderr names the missing key and says nothing is pushed, the remote is unmoved, no step completed, and push.log has the identity-check stop line"
 fi
 
 t_done

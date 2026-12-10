@@ -30,6 +30,20 @@
 # driver (M1058, SV:1158.2/SV:1200.3), because the jichi SUBS list above
 # assumes jichi's config, which the harness does not read.
 set -e
+
+# THE SIGNATURE OF A REPORT, in one place (the review of 2026-11-24, P73).
+# This script used to search for three bare phrases, the sanitizers' names after
+# the word for a failure and UBSan's two words. A harness driver that DESCRIBED
+# a report in a passing check's text then failed the stage by its own words
+# (the fourth red of batch H13), and so would the next driver that explains
+# what it checks. A sanitizer's own line has a form that prose does not:
+#   ==<process id>==ERROR: <Name>Sanitizer: ...     (ASan, LSan)
+#   <file>:<line>:<column>: runtime error: ...      (UBSan)
+# A report quoted inside a failing check's line still matches: the form is not
+# anchored to the start of the line. tests/smoke/leakcheck_signature_lint.sh
+# tries this expression on real reports and on sentences that only name one.
+SAN_RE='==[0-9]+==ERROR: (Leak|Address)Sanitizer: |[^[:space:]]+:[0-9]+:[0-9]+: runtime error: '
+
 BIN="${1:-./jichi}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 [ -x "$BIN" ] || BIN="$ROOT/jichi"
@@ -86,10 +100,12 @@ for sub in $SUBS; do
     else
         echo "leakcheck: \`jichi $sub\` produced no output at all -- it did not run" >&2
     fi
-    if grep -q "ERROR: LeakSanitizer" "$err" 2>/dev/null; then
+    # The whole signature, not only a leak's: an address error or an undefined
+    # behaviour report in a subcommand is a red stage too (P73).
+    if grep -qE "$SAN_RE" "$err" 2>/dev/null; then
         fail=$((fail + 1))
-        echo "leakcheck: LEAK in \`jichi $sub\`"
-        grep -A6 -E "Direct leak|Indirect leak" "$err" | head -14 | sed 's/^/    /'
+        echo "leakcheck: SANITIZER REPORT in \`jichi $sub\`"
+        grep -A6 -E "$SAN_RE" "$err" | head -14 | sed 's/^/    /'
     fi
 done
 
@@ -190,12 +206,10 @@ for drv in "$ROOT"/tests/smoke/harness_*.sh; do
     # driver's stderr captures, and the drivers quote them into their t_fail
     # messages on stdout (a driver that aborts under ASan/UBSan names it
     # there). A signature in EITHER is a red stage.
-    if grep -qE "ERROR: LeakSanitizer|ERROR: AddressSanitizer|runtime error" \
-        "$herr" "$herr.out" 2>/dev/null; then
+    if grep -qE "$SAN_RE" "$herr" "$herr.out" 2>/dev/null; then
         hfail=$((hfail + 1))
         echo "leakcheck: SANITIZER REPORT in harness driver \`$hname\`"
-        grep -A6 -E "ERROR: LeakSanitizer|ERROR: AddressSanitizer|runtime error" \
-            "$herr" "$herr.out" 2>/dev/null | head -14 | sed 's/^/    /'
+        grep -A6 -E "$SAN_RE" "$herr" "$herr.out" 2>/dev/null | head -14 | sed 's/^/    /'
     fi
 done
 

@@ -50,6 +50,7 @@
 #include <sys/stat.h>
 
 #include "jc_platform.h"   /* jc_status, jc_mkdir_p, jc_read_file, ... */
+#include "jc_path.h"       /* jc_self_exe: the harness's own path */
 #include "jc_mem.h"        /* struct jc_arena */
 #include "jc_str.h"        /* struct jc_sb */
 #include "jc_vec.h"        /* struct jc_vec (jc_proc_capture's env slot) */
@@ -356,14 +357,11 @@ static int
 default_jichi_bin(char *out, jc_size cap)
 {
     char self[PATH_CAP];
-    ssize_t n;
     char *slash;
 
-    n = readlink("/proc/self/exe", self, sizeof self - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof self) {
+    if (jc_self_exe(self, sizeof self) != JC_OK) {
         return -1;
     }
-    self[n] = '\0';
     slash = strrchr(self, '/');
     if (slash == NULL) {
         return -1;

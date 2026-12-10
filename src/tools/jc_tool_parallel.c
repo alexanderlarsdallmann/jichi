@@ -12,6 +12,7 @@
  * pure cores (sizing, change parsing, the merge claim) live in jc_parallel.c.
  * See docs/PARALLEL.md. */
 
+#include "jc_childexit.h"
 #include "jc_delegreport.h"
 #include "tool_util.h"
 #include "jc_app.h"
@@ -413,6 +414,14 @@ struct ptask {
     int                       stop_fd;    /* parent's inject write end, -1 closed */
     struct jc_sb              injq;       /* per-task inject queue (text, "\n"-separated) */
     jc_size                   injq_len;   /* total queued text bytes (the cap is on THIS) */
+    struct jc_sb              note_kinds; /* F22: one char per line written into
+                                           * the queue, in order (jc_parallel.h:
+                                           * 'n', 'c', 's')                   */
+    int                       notes_lines_p1;   /* F22: the lines of its note
+                                                 * pipe the child says a
+                                                 * request carried, PLUS ONE;
+                                                 * 0 (the memset) = no result
+                                                 * named a count: unknown    */
     double                    last_ms;    /* M1194-d379: ms stamp, set at fork; on every progress line */
     int                       sup_stop;   /* a stop-task was accepted for this task */
     char                      sup_stop_reason[160]; /* the stop-task's reason ("" if none) */
@@ -1345,6 +1354,7 @@ static void run_child(struct jc_app *app, struct ptask *t, int task_no, int wfd,
             cJSON_AddStringToObject(res, "error", fwhy);
             cJSON_AddNumberToObject(res, "tokens", 0.0);
             cJSON_AddNumberToObject(res, "tools", 0.0);
+            cJSON_AddNumberToObject(res, "notes_read", 0.0);   /* F22: no request */
             cJSON_AddStringToObject(res, "stop", "error");
             s = jc_json_print(res);
             if (s != NULL) {
@@ -1423,6 +1433,10 @@ static void run_child(struct jc_app *app, struct ptask *t, int task_no, int wfd,
     }
     cJSON_AddNumberToObject(res, "tokens", used);
     cJSON_AddNumberToObject(res, "tools", (double)cc_tools);
+    /* F22: the lines of the note pipe that a model request carried. Always
+     * sent, 0 included: the parent reads a result WITHOUT the member as
+     * "unknown". */
+    cJSON_AddNumberToObject(res, "notes_read", (double)app->pool_notes_sent);
     /* M437: the child's stop reason and last failing call. A capped parallel child
      * previously got NO note at all -- spawn_subagent had carried one since M62,
      * so a truncated answer from the fork pool was indistinguishable from a
@@ -1788,6 +1802,8 @@ static void process_lines(struct jc_app *app, struct ptask *t, int idx)
             t->fcls = m.fcls;
             t->repeated = m.repeated;   /* M808 */
             t->looped = m.looped;       /* M869 */
+            /* F22: what the child read, when it says so */
+            t->notes_lines_p1 = m.notes_read + 1;   /* -1, unknown, is 0 */
             t->fcount = m.fcount;       /* M876 */
             t->fstop = m.fstop;         /* M885 */
             jc_snprintf(t->rerr, sizeof t->rerr, "%s", m.rerr);
@@ -1983,6 +1999,13 @@ static void pool_refresh_snap(void)
         k->compactions = t->sig_compactions;
         k->dup24 = t->sig_dup24;
         k->flag = t->flag;
+        /* F22: what the parent accepted, at once; what the child read, once
+         * its result is in (-1 until then, and for a task that sent none). */
+        k->notes_accepted = jc_parallel_notes_accepted(t->note_kinds.data);
+        k->notes_read = t->done
+            ? jc_parallel_notes_delivered(t->note_kinds.data,
+                                          t->notes_lines_p1 - 1)
+            : -1;
         if (t->sig_edits >= 1 && t->sig_edits_ms > 0.0) {
             double se = now_s - (double)t->sig_edits_ms / 1000.0;
             k->since_edit_s = (se > 0.0) ? se : 0.0;
@@ -2117,6 +2140,30 @@ static jc_status pool_op_inject(int task, const char *text,
     jc_sb_append(&t->injq, text);
     jc_sb_append(&t->injq, "\n");
     t->injq_len += add;
+    /* F22: one kind per line the child will fold. The child's drain splits at
+     * every newline and skips an empty line, so a note that holds newlines is
+     * several lines there: its first is 'n', the others 'c'. */
+    {
+        const char *p = text;
+        int first = 1;
+
+        if (t->note_kinds.data == NULL) {
+            jc_sb_init(&t->note_kinds);
+        }
+        while (*p != '\0') {
+            const char *e = strchr(p, '\n');
+            jc_size ll = (e != NULL) ? (jc_size)(e - p) : (jc_size)strlen(p);
+
+            if (ll > 0) {
+                jc_sb_append(&t->note_kinds, first ? "n" : "c");
+                first = 0;
+            }
+            p += ll;
+            if (*p == '\n') {
+                p++;
+            }
+        }
+    }
     /* Drain NOW as well as at the next wake: this op runs inside the pool's
      * own wake (serve_pending is called from run_pool's select slice), so the
      * write is in the pool's thread context -- and handing the bytes to the
@@ -2162,6 +2209,17 @@ static void pool_drain_inject(struct ptask *t)
     if (fl >= 0) {
         (void)fcntl(t->stop_fd, F_SETFL, fl);
     }
+}
+
+/* F22: a line the PARENT wrote into a task's note pipe for its own
+ * supervision. The child folds and counts it like any line; marking it here
+ * is what keeps it out of the count of operator notes. */
+static void pool_note_own_line(struct ptask *t)
+{
+    if (t->note_kinds.data == NULL) {
+        jc_sb_init(&t->note_kinds);
+    }
+    jc_sb_append(&t->note_kinds, "s");
 }
 
 static void pool_drain_injects(void)
@@ -2371,6 +2429,7 @@ static int pool_supervise_grace(struct jc_app *app, struct ptask *t, int i,
                             "what you changed, what works, what does not");
                 jc_sb_append(&t->injq, s);
                 t->injq_len += (jc_size)strlen(s);
+                pool_note_own_line(t);   /* F22: the parent's line, not a note */
             }
             /* The SOFT-STOP SENTINEL (both actions): the child's boundary drain
              * recognises it, sets pool_sup_stopped, and the loop-top check ends
@@ -2380,6 +2439,7 @@ static int pool_supervise_grace(struct jc_app *app, struct ptask *t, int i,
                         (t->sup_action == JC_PAR_SUP_STOP) ? 2 : 1);
             jc_sb_append(&t->injq, s);
             t->injq_len += (jc_size)strlen(s);
+            pool_note_own_line(t);       /* F22: the parent's line, not a note */
             pool_drain_inject(t);
             board_line(app, i, t->model_name, JC_BOARD_RUN,
                        "soft stop requested", t->tokens);
@@ -2555,7 +2615,7 @@ static void run_pool(struct jc_app *app, struct ptask *tasks, int ntasks,
                 close(ifds[1]);
                 run_child(app, t, next + 1, fds[1], run_id, ifds[0]);
                 close(fds[1]);
-                _exit(0);
+                JC_CHILD_EXIT(0);
             }
             /* M1149: the parent closes the inject READ end and keeps the WRITE
              * end (t->stop_fd); it drains the task's inject queue into it at
@@ -3424,6 +3484,9 @@ static void ptask_free_members(struct ptask *tasks, int n)
          * run_pool/kill_one; only the sb is freed here). */
         if (tasks[i].injq.data != NULL) {
             jc_sb_free(&tasks[i].injq);
+        }
+        if (tasks[i].note_kinds.data != NULL) {
+            jc_sb_free(&tasks[i].note_kinds);
         }
         if (tasks[i].answer != NULL) {
             free(tasks[i].answer);
@@ -4819,6 +4882,43 @@ static jc_status parallel_run(const cJSON *args, struct jc_tool_result *out,
         jc_sb_append_fmt(&agg, "\n(note: only the first %d tasks were run)\n",
                          JC_PAR_MAX_TASKS);
     }
+    /* F22, second step: an operator's note that a worker did not read. After
+     * every existing line, and only when there is something to say, so a batch
+     * without notes prints what it printed before. "Not delivered" is a count
+     * (accepted minus read); "could not be confirmed" is a task that ended
+     * without a result, where the count is unknown -- and unknown is not 0. */
+    {
+        int ni;
+        for (ni = 0; ni < ntasks; ni++) {
+            const struct ptask *t = &tasks[ni];
+            int acc = jc_parallel_notes_accepted(t->note_kinds.data);
+            int got = jc_parallel_notes_delivered(t->note_kinds.data,
+                                                  t->notes_lines_p1 - 1);
+
+            if (acc == 0) {
+                continue;
+            }
+            if (got < 0) {
+                jc_sb_append_fmt(&agg,
+                    "\n(note: %d operator note%s to task %d could not be "
+                    "confirmed: the task ended without a result, so it is not "
+                    "known whether it read %s)\n",
+                    acc, acc == 1 ? "" : "s", ni + 1,
+                    acc == 1 ? "it" : "them");
+                continue;
+            }
+            if (got < acc) {
+                int lost = acc - got;
+                jc_sb_append_fmt(&agg,
+                    "\n(note: %d operator note%s not delivered to task %d: "
+                    "%s after the task's last tool boundary, and no request "
+                    "to its model carried %s)\n",
+                    lost, lost == 1 ? " was" : "s were", ni + 1,
+                    lost == 1 ? "it arrived" : "they arrived",
+                    lost == 1 ? "it" : "them");
+            }
+        }
+    }
     jc_sb_free(&conflicts);
     jc_sb_free(&reports);
     jc_sb_free(&vfails);
@@ -4873,6 +4973,17 @@ static jc_status parallel_run(const cJSON *args, struct jc_tool_result *out,
                 cJSON_AddNumberToObject(o, "tool_calls",
                                         (double)t->tool_calls);
                 cJSON_AddNumberToObject(o, "tokens", t->tokens);
+                /* F22: both counts in operator NOTES. notes_read is absent
+                 * for a task that sent no result. */
+                cJSON_AddNumberToObject(o, "notes_accepted", (double)
+                    jc_parallel_notes_accepted(t->note_kinds.data));
+                {
+                    int nr = jc_parallel_notes_delivered(
+                        t->note_kinds.data, t->notes_lines_p1 - 1);
+                    if (nr >= 0) {
+                        cJSON_AddNumberToObject(o, "notes_read", (double)nr);
+                    }
+                }
                 if (t->write && t->wt[0] != '\0') {
                     if (t->merged) {
                         cJSON_AddStringToObject(o, "kept", "merged");

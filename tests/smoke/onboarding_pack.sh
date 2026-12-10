@@ -42,15 +42,12 @@ mkdir -p "$ws"
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
 
-# Build the binary (and the C tools cell 8's guide_lint needs) once. A full
-# smoke run has already built jichi + smoke-tools (make smoke depends on $(BIN)
-# and $(TT_BIN)), so this is a no-op there; run standalone it guarantees the
-# ./jichi and tests/tools/mockmodel exist before any cell runs. A build failure
-# is not its own check -- it surfaces as cell 1 (init cannot run) or cell 8
-# (guide_lint cannot start mockmodel) -- so the plan stays 9.
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi -s) >/dev/null 2>&1
-(cd "$SMOKE_ROOT" && $_mk smoke-tools -s) >/dev/null 2>&1
+# The binary and the C tools (cell 8's guide_lint needs mockmodel) are built
+# by `make smoke` before the runner starts. This driver does not build them
+# (smoke_lint check 26, F34: a make from a driver can relink or delete what
+# the tier is testing). Run standalone, it refuses when either is missing.
+[ -x "$BIN" ] || { echo "not ok - the binary $BIN is not built (run make jichi first)" >&2; exit 1; }
+[ -x "$SMOKE_TOOLS/mockmodel" ] || { echo "not ok - $SMOKE_TOOLS/mockmodel is not built (run make smoke-tools first)" >&2; exit 1; }
 
 # The five files the onboarding pack scaffolds. Cell 1 pins this exact set.
 f_analyst="$ws/.jichi/agents/project-analyst.md"

@@ -63,6 +63,9 @@ An **array** of entries, each with a `name`. Two transports:
 | `deny` | Tool names that are **never** offered to the model and refused if asked for anyway. Accepts `"*"` / `true` too (in the same spellings), which is a useful way to keep a server's resources and prompts while offering none of its tools. |
 | `kinetic` | `true` marks this server's tools as actuating hardware, so they pass the kinetic gate — see [ROBOTICS.md](ROBOTICS.md). |
 
+A `kinetic` value that jichi cannot read as true or false (`"kinetic": "ture"`) is read as
+`true`, and a warning at load time names the server: a typing mistake does not remove the gate.
+
 > **The shape trap, once more.** `"mcpServers": { "fs": { … } }` — an object — is
 > not jichi's shape. You will get a warning naming the problem and **zero**
 > configured servers. `lspServers` has the same array shape and the same warning.

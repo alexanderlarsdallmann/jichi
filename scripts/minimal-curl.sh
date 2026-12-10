@@ -287,7 +287,16 @@ set -- \
     --disable-smtp --disable-gopher --disable-mqtt \
     --without-librtmp --without-libssh2 --without-brotli --without-zstd \
     --without-libpsl --without-libidn2 --without-nghttp2 --without-gssapi \
+    --with-pic \
     --prefix="$PREFIX"
+
+# `--with-pic`: the static library's objects are position-independent. jichi's
+# Makefile compiles -fPIE and links -pie by default (HARDEN=1), and a libcurl.a
+# built without it fails that link on most targets: measured for riscv64,
+# "ld.lld: error: relocation R_RISCV_HI20 cannot be used against symbol
+# 'Curl_cmalloc'; recompile with -fPIC" (the review of 2026-11-24, P85;
+# supervisor/0066 measured 14 of 20 targets). It is not part of the page's
+# recipe of --disable/--without flags, which mincurl_recipe_lint compares.
 
 # The musl rung adds: a cross `--host` (so configure stops trying to RUN its test
 # programs), static-only, and the mbedTLS prefix. `--with-mbedtls=$PREFIX` points

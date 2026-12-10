@@ -53,7 +53,7 @@ are refused by value when no `spawn_parallel` batch is live.
 | Verb | Effect | Answered |
 |---|---|---|
 | `status` | one JSON snapshot: run id, **`mode`** (M304), elapsed, `tokens_used`/`budget_tokens`, `tool_calls`/`max_tool_calls`, `deadline_secs`, outcome-so-far, `last_tool`, `paused`, and the **inject delivery state** `injected`/`queued_injects` (M1045, always emitted) | at the next tool boundary |
-| `inject <text>` | queued; lands as **one user-role message prefixed `[operator]`** before the next model call | ack at the boundary; applied at the next model call |
+| `inject <text>` | queued; lands as **one user-role message prefixed `[operator]`** before the next model call | ack at the boundary; applied at the next model call, if the run makes one (below) |
 | `pause` | the loop blocks at the boundary until `resume`/`abort` — **the deadline clock keeps running** | at the boundary |
 | `pause --extend` | as `pause`, but the paused time is **credited back to the deadline** on exit (M162) — for a deliberate human inspection that shouldn't burn the run's budgeted time | at the boundary |
 | `resume` | wakes a paused loop (an `--extend` pause settles its credit here, journaled as `credited`) | immediately (served by the pause-wait) |
@@ -63,11 +63,33 @@ are refused by value when no `spawn_parallel` batch is live.
 | `inject-task <n> <text>` | queues text that lands as **one `[operator]` user message** in worker `n`'s next model request (M1149) | at the worker's next tool boundary, if it reaches one (below) |
 | `cancel-cmd [task] [reason...]` | cancels the lead's command in flight (no task), or that worker's; the refusal is by value, like stop-task (M1192) | at the command boundary, or the pool's wake |
 
+**An `inject` is applied only if the run makes another model call.** The reply says `queued; it is
+applied at the next model call, if the run makes one`. Two endings leave a note in no request:
+
+- **The note arrives during the run's last model call.** The channel is not served while a model
+  call is in flight, so the note is answered when the call is over, and the run is over with it.
+  It is refused: `the run has ended; the note was not queued`. A sender that still listens knows
+  at once.
+- **The note is accepted, and the run stops before its next request** (a tool-call or iteration
+  limit, a budget). The note was folded into the history, or still waits in the queue.
+
+In both cases the run says so when it ends: one line on stderr (`[control] 1 operator note was not
+applied: the run ended before its next model call`, with how many were refused), an
+`inject_unapplied` telemetry event (`count`, `queued`, `refused`), and an `inject-unapplied` line
+in the control journal. That is the record for a sender that had given up waiting.
+
+The exit code does not change in either case. While the run lives, `status` shows `injected` and
+`queued_injects`.
+
 **A queued note is not a delivered note.** `inject-task` answers `queued; it is delivered at the
 task's next tool boundary, if it reaches one`. A worker reads its notes only between tool calls, so
 a worker whose next reply is its last never reads a note that arrives after its last tool call.
-Nothing reports that loss yet; until it does, a supervisor should treat a note sent late in a
-worker's run as possibly unread.
+The loss is reported when the worker has ended: the batch's result says how many operator notes
+were not delivered to which task, `status` carries `notes_accepted` and `notes_read` per task, and
+the `worker_outcome` event carries both. It cannot be known earlier, because only the model knows
+whether its next reply is its last. For a worker that ended without a result the report says that
+the note could not be confirmed. "Read" means that the note was in a request the model received,
+not that the model acted on it. A lost note is reported and not sent again.
 
 ```mermaid
 sequenceDiagram
@@ -82,7 +104,7 @@ sequenceDiagram
     Op->>CS: inject "wrap up and report now"
     Note over L: tool boundary: one zero-timeout poll
     L->>CS: serve queued commands
-    CS-->>Op: {"ok":true,"note":"applied at next model call"}
+    CS-->>Op: {"ok":true,"note":"queued; it is applied at the next model call, if the run makes one"}
     L->>M: next request (history now carries the [operator] message)
     M-->>L: final answer
 ```
@@ -111,6 +133,12 @@ sequenceDiagram
   `placeholders`, `compactions`, `dup24`, `flag`), and `in_cmd` (M1195, always
   emitted, `0` when the task is between commands — the state `cancel-cmd`'s
   "not in a command" refusal names) — the wedge detector a supervisor polls.
+  Per task it also carries `notes_accepted` (the `inject-task` notes the parent
+  took for it) and, once the task has ended with a result, `notes_read` (how
+  many of them a request to its model carried). `notes_read` is absent while
+  the task runs and for a task that ended without a result: absent means not
+  known, never zero. A note that was accepted and not read is also named in
+  the batch's result and in the `worker_outcome` event.
   When no batch is
   live the reply is byte-identical to before: the object is simply absent, so
   an existing consumer sees nothing new.
@@ -194,10 +222,11 @@ Two things follow.
   do not read a client timeout as a hung agent.
 - **The client's error message — and its exit status — are the things to trust.** When the
   wait elapses with no reply it says *"no reply within the wait (the run may be inside a long
-  model call; the command was delivered and is queued for the next tool boundary) [exit 3]"* and
+  model call; the command was sent and is not yet answered: the run serves it at its next tool
+  boundary, and refuses a note if it ends first) [exit 3]"* and
   **exits 3**, which is distinct from the **1** a failed connect returns (M823). So a supervisor
-  script can tell *delivered-and-queued, wait and re-check* from *the run is gone* without parsing
-  the message. The client's exit codes: **0** the command was answered `ok`; **1** it was not
+  script can tell *sent and not yet answered, wait and re-check* from *the run is gone* without
+  parsing the message. Exit 3 does not say that a note was queued: the run has not answered. The client's exit codes: **0** the command was answered `ok`; **1** it was not
   delivered (connect/send failed) or the server answered `ok:false`; **2** a usage error (a bad
   verb or mode); **3** delivered but not answered within the wait (queued). The wait defaults to
   300 s and is overridable with **`JC_CONTROL_CLIENT_SECS`** (≥ 1) — lower it for a supervisor

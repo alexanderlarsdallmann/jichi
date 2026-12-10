@@ -376,8 +376,14 @@ fi
 #
 # So: make the shipped tree a real repository at a known state. Cheap,
 # deterministic, and it restores the row's comparability to a host run.
+#
+# `add -A -f`: the tree holds tracked files under ignored paths (five pages
+# below .jichi/). A plain `add -A` in the fresh repository leaves them out, and
+# the row then reads five pages low: release_text_lint C6 said "pages 572,
+# floor 576" on the Pi 500 at 0.15.1's verification. The BSD and illumos rigs
+# have forced since P46; tests/smoke/shipped_repo_lint.sh holds all of them.
 if $SSH "$TARGET" "cd \$HOME/$REMOTE_DIR && git init -q . >/dev/null 2>&1 && \
-        git -c user.email=bench@invalid -c user.name=bench add -A >/dev/null 2>&1 && \
+        git -c user.email=bench@invalid -c user.name=bench add -A -f >/dev/null 2>&1 && \
         git -c user.email=bench@invalid -c user.name=bench commit -qm 'shipped $COMMIT' >/dev/null 2>&1"; then
     ok "shipped tree made a git repo (so the git-tool checks run, as on a host)"
 else

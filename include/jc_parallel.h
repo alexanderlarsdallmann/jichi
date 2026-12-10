@@ -104,6 +104,10 @@ struct jc_pmsg {
     int    cut;         /* M858: DONE: its last reply was cut at the output
                          * ceiling; the value is that ceiling in tokens ("cut") */
     int    looped;      /* M869: DONE: which loop stop ended it ("looped"), 0 none */
+    int    notes_read;  /* F22: DONE: how many lines of its note pipe the child
+                         * folded into its history AND a model request then
+                         * carried ("notes_read"); -1 when the message has no
+                         * such member (unknown is not zero) */
     int    fcount;      /* M876: DONE: failures of fcls in the run ("fcount") */
     int    fstop;       /* M885: DONE: the last failing call was killed by the
                          * child's own stop, not by a limit ("fstop") */
@@ -141,6 +145,23 @@ const char *jc_parallel_ending(int write, int has_worktree, int finished,
  * successful call (M829), 2 the same refused call, 3 copied placeholders, 4 a
  * rotation with nothing new (M870, N21); NULL for any other value. Pure. */
 const char *jc_parallel_loop_ending(int looped);
+
+/* F22, second step: which of a supervisor's notes did a worker read?
+ *
+ * The parent keeps, per task, one character for every line it wrote into that
+ * task's note pipe, in the order written (`kinds`): 'n' the first line of an
+ * operator's note (inject-task), 'c' a further line of the same note, 's' a
+ * line of the parent's own supervision (the wrap-up text, the stop line). The
+ * pipe is first-in first-out, so the lines a child read are a PREFIX of that
+ * string, and the child reports the prefix's length.
+ *
+ * jc_parallel_notes_accepted: how many operator notes the string holds.
+ * jc_parallel_notes_delivered: how many of them lie WHOLLY within the first
+ * `lines_read` lines. A note of which only some lines were read is not
+ * delivered. `lines_read` < 0 (unknown) gives -1; more lines than the string
+ * has (it cannot happen within one binary) is read as all of them. */
+int jc_parallel_notes_accepted(const char *kinds);
+int jc_parallel_notes_delivered(const char *kinds, int lines_read);
 
 /* M861 (N28): a task's `max_tool_calls`, read leniently -- a JSON number that is
  * a whole number, or a string of digits, as a model may send either. Returns 0

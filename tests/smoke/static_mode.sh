@@ -38,7 +38,7 @@
 # build cannot run on this toolchain, its binary leg is not asserted
 # (cannot attribute) rather than failing or passing vacuously.
 #
-# Exactly t_plan 6 checks always run (no mid-driver t_skip, whose # SKIP line
+# Exactly t_plan 7 checks always run (no mid-driver t_skip, whose # SKIP line
 # run.sh would still count as ok and break the plan tally); a check that
 # cannot assert says so in its ok and leaves the denominator honest.
 #
@@ -72,11 +72,29 @@ for _c in "${CC:-}" cc gcc clang; do
 done
 [ -n "$_cc" ] || t_skip "no C compiler on PATH (tried \$CC, cc, gcc, clang)"
 
-t_plan 6
+t_plan 7
+
+# static_fail_kind LOG -- why a STATIC=1 build left no binary, read from its
+# log: compile | link | unknown. Check 2 leaves its binary leg unasserted only
+# for `link`; check 7 holds this classifier to recorded lines of both kinds.
+static_fail_kind() {
+    # A compiler names the place: FILE.c:LINE:COL: error: ... A linker does not:
+    # its lines read FILE.c:(.text+0x9): undefined reference, and the driver's
+    # own last line (collect2: error: ld returned, clang: error: linker command
+    # failed) has no file and line. gcc's missing header ends in "No such file
+    # or directory", so that phrase proves nothing about a library.
+    if grep -Eq '^[^ :]+\.[ch]:[0-9]+:([0-9]+:)? (fatal )?error:' "$1" 2>/dev/null; then
+        echo compile
+    elif grep -Eq 'undefined reference to|cannot find -l|ld returned [0-9]+ exit status|linker command failed' "$1" 2>/dev/null; then
+        echo link
+    else
+        echo unknown
+    fi
+}
 
 # --- the throwaway build copy -------------------------------------------------
 # A copy that cannot be made fails every check with the same reason (the plan
-# is 6 either way -- a t_done after one t_fail would emit only 1 of 6).
+# is 7 either way -- a t_done after one t_fail would emit only 1 of 7).
 s=$(smoke_tmp)
 s=$s/static
 copy_err=""
@@ -139,8 +157,14 @@ fi
 # line).
 if [ -z "$_modeline" ]; then
     t_ok "binary leg not asserted: make info STATIC=1 names no static mode -- the knob is not in the Makefile yet (E-07 red-first); cannot attribute"
+elif [ "$_buildok" = no ] && [ "$(static_fail_kind "$s/build.log")" = compile ]; then
+    # (F50) No binary because a file did not COMPILE. That is not the host's
+    # missing static libraries, and it is a finding about the tree.
+    t_fail "the STATIC=1 build stopped at a compile error, before any link: $(grep -E '^[^ :]+\.[ch]:[0-9]+:([0-9]+:)? (fatal )?error:' "$s/build.log" | head -n 1 | cut -c1-200) -- the static mode does not build"
+elif [ "$_buildok" = no ] && [ "$(static_fail_kind "$s/build.log")" = unknown ]; then
+    t_ok "binary leg not asserted: the STATIC=1 build left no binary, and its log names neither a compile error nor a failed link -- cause UNKNOWN to this driver (last line: $(tail -n 1 "$s/build.log" 2>/dev/null | cut -c1-160)); the flag logic is still held by check 3 and check 6"
 elif [ "$_buildok" = no ]; then
-    _why=$(grep -oE 'undefined reference to .[^.]*|cannot find -l[A-Za-z0-9_-]+|No such file or directory' "$s/build.log" 2>/dev/null | head -n 2 | tr '\n' '; ')
+    _why=$(grep -oE 'undefined reference to .[^.]*|cannot find -l[A-Za-z0-9_-]+' "$s/build.log" 2>/dev/null | head -n 2 | tr '\n' '; ')
     t_ok "binary leg not asserted: the full STATIC=1 binary did not link on this host (${_why:-see build.log}); the environment lacks the static TLS/krb5 chain libcurl needs -- a gap orthogonal to E-07, whose flag logic check 3 and check 6 still prove (cannot attribute)"
 else
     _bin="$s/jichi"
@@ -294,6 +318,33 @@ else
             fi
             ;;
     esac
+fi
+
+# --- CHECK 7: the classifier behind check 2's "not asserted" -------------------
+# (F50) Check 2 does not assert its binary leg when the STATIC=1 build left no
+# binary, and it used to give one cause for every such build: "did not link on
+# this host; the environment lacks the static TLS/krb5 chain". A build that
+# stops at a COMPILE error leaves no binary either. Measured 2026-12-03: with a
+# warning planted in a header and -Werror on, the build stopped at its first
+# file, and this driver passed 6 of 6 with that sentence. On a host without the
+# static libraries (this one) the driver could therefore not notice that the
+# STATIC=1 build had stopped compiling. The lines below are recorded from
+# gcc 15.2.0 and clang 21.1.8 under LC_ALL=C.
+_kd=$(smoke_tmp)
+printf '%s\n' "w.c:1:12: error: 'unused_fn' defined but not used [-Werror=unused-function]" > "$_kd/k1.log"
+printf '%s\n' "w.c:1:12: error: unused function 'unused_fn' [-Werror,-Wunused-function]" > "$_kd/k2.log"
+printf '%s\n' "h.c:1:10: fatal error: nohdr.h: No such file or directory" > "$_kd/k3.log"
+printf '%s\n' "/usr/bin/ld: /tmp/cc.o: in function \`main':" \
+              "l.c:(.text+0x9): undefined reference to \`nowhere'" \
+              "collect2: error: ld returned 1 exit status" > "$_kd/k4.log"
+printf '%s\n' "l.c:(.text+0x10): undefined reference to \`nowhere'" \
+              "clang: error: linker command failed with exit code 1 (use -v to see invocation)" > "$_kd/k5.log"
+: > "$_kd/k6.log"
+_k="$(static_fail_kind "$_kd/k1.log") $(static_fail_kind "$_kd/k2.log") $(static_fail_kind "$_kd/k3.log") $(static_fail_kind "$_kd/k4.log") $(static_fail_kind "$_kd/k5.log") $(static_fail_kind "$_kd/k6.log")"
+if [ "$_k" = "compile compile compile link link unknown" ]; then
+    t_ok "the classifier tells a compile error from a failed link, for gcc's and clang's wording, and says unknown for a log that names neither"
+else
+    t_fail "six recorded build logs (a warning as an error from gcc and from clang, a missing header, a failed link from each, an empty log) were read as [$_k] (want compile compile compile link link unknown) -- check 2 then calls a build that stopped COMPILING an environment that cannot link, and passes"
 fi
 
 t_done

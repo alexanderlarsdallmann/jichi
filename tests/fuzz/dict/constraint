@@ -1,0 +1,20 @@
+# words of the format the constraint target parses, one per line
+Never\x20
+never\x20
+Do not\x20
+do not\x20
+Don't\x20
+must not\x20
+only\x20
+deny-tool\x20
+always\x20
+run\x20
+edit\x20
+commit
+push
+the\x20
+.\x20
+;\x20
+\n
+`
+"

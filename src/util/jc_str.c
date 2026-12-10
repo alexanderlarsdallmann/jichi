@@ -87,6 +87,49 @@ jc_status jc_sb_reserve(struct jc_sb *b, jc_size extra)
     return JC_OK;
 }
 
+jc_status jc_sb_reserve_within(struct jc_sb *b, jc_size extra, jc_size limit)
+{
+    jc_size need;
+    jc_size newcap;
+    char *p;
+
+    if (limit == 0) {
+        return jc_sb_reserve(b, extra);
+    }
+    /* The same wrap guard as jc_sb_reserve: `need` must not wrap small. */
+    if (extra > (jc_size)-1 - b->len - 1) {
+        return JC_ERR_TOOBIG;
+    }
+    need = b->len + extra + 1; /* +1 for terminator */
+    if (need <= b->cap) {
+        return JC_OK;
+    }
+    if (need > limit) {
+        return JC_ERR_TOOBIG;
+    }
+    /* Double as jc_sb_reserve does, but stop at `limit`. Doubling past
+     * limit/2 would overshoot it, so that step lands on `limit` itself, which
+     * is >= need: the loop ends, and cannot wrap. */
+    newcap = (b->cap == 0) ? 64 : b->cap;
+    while (newcap < need) {
+        if (newcap > limit / 2) {
+            newcap = limit;
+            break;
+        }
+        newcap *= 2;
+    }
+    if (newcap > limit) {
+        newcap = limit; /* the first block (64) can exceed a tiny limit */
+    }
+    p = (char *)realloc(b->data, newcap);
+    if (p == NULL) {
+        return JC_ERR_OOM;
+    }
+    b->data = p;
+    b->cap = newcap;
+    return JC_OK;
+}
+
 jc_status jc_sb_append_n(struct jc_sb *b, const char *s, jc_size n)
 {
     jc_status st;

@@ -664,8 +664,16 @@ endif
 # counters without libFuzzer's main(); only run_fuzz_lf links the runtime. Never
 # referenced by `ci` -- this is the opt-in depth pass. Requires clang; see the
 # `libfuzz` target, which probes for it.
+#
+# -fno-sanitize-recover=all here too (2026-11-28), for the reason given at SAN=1
+# above, and it matters more under a fuzzer: a UBSan finding that only prints
+# lets libFuzzer end with exit 0 and write no crash file, so the input that
+# showed the fault is lost. Measured with a planted signed overflow and these
+# flags: before, the diagnostic, exit 0, no file; after, exit 1 and a crash-*
+# file. tests/smoke/fuzz_ubsan_lint.sh holds both.
 ifeq ($(FUZZ),1)
-  SANFLAGS = -fsanitize=fuzzer-no-link,address,undefined,float-cast-overflow -fno-omit-frame-pointer
+  SANFLAGS = -fsanitize=fuzzer-no-link,address,undefined,float-cast-overflow \
+             -fno-omit-frame-pointer -fno-sanitize-recover=all
 endif
 # FAULT=1: compile in the deterministic fault injector (M198 #4). Off by default,
 # so a release binary carries no injection surface at all -- every JC_FAULT_HIT
@@ -729,6 +737,20 @@ src/util/jc_buildrev.o: $(STAMP)
 
 ifeq ($(FAULT),1)
   FAULTFLAGS = -DJC_FAULT
+endif
+# COV=1: a build that counts which lines and branches run (gcc's --coverage).
+# `make cov` uses it: it builds this way, runs the unit suite and prints the
+# report of scripts/cov-report.sh. A MEASURING build, never a product: the
+# binary writes a .gcda file beside each object as it exits. A clean rebuild is
+# required when toggling, as for FAULT and SAN. Not a stage of `make ci`: the
+# gate gives a verdict, and this gives a number (see docs/BUILD.md).
+# -DJC_COV (2026-12-03): in this build a forked child writes its coverage data
+# before it leaves with _exit(), which otherwise skips gcov's atexit handler
+# (include/jc_childexit.h). Without it the report understated the parallel
+# child's code and the shell fence. It is a compile flag; the linker is given
+# it as well and ignores it.
+ifeq ($(COV),1)
+  COVFLAGS = --coverage -DJC_COV
 endif
 # NOFORK=1: a build in which jichi creates no process (M769). fork() and popen()
 # are renamed at compile time to stand-ins that refuse with ENOSYS, so every
@@ -963,7 +985,7 @@ EXTRA_DEFS =
 # build line. The capability probes intentionally do not see user flags: they
 # answer "does this compiler accept flag X?", not "does the user's CFLAGS
 # break X?" -- a different question, with a different flag set.
-JC_CFLAGS = $(STD) $(WARN) $(POSIX) $(LARGE_FILE_DEFS) $(INCLUDE) $(DEPFLAGS) $(SANFLAGS) $(SIZEFLAGS) $(FAULTFLAGS) $(NOFORKFLAGS) $(EXTRA_DEFS) $(OPT) $(HARDENFLAGS) $(RELEASE_CFLAGS)
+JC_CFLAGS = $(STD) $(WARN) $(POSIX) $(LARGE_FILE_DEFS) $(INCLUDE) $(DEPFLAGS) $(SANFLAGS) $(COVFLAGS) $(SIZEFLAGS) $(FAULTFLAGS) $(NOFORKFLAGS) $(EXTRA_DEFS) $(OPT) $(HARDENFLAGS) $(RELEASE_CFLAGS)
 
 # --- curl's own header, read under THIS build's dialect ----------------------
 # libcurl types `curl_off_t` as `long long` on every non-LP64 target -- the
@@ -1004,7 +1026,7 @@ ifeq ($(HAVE_CURL),yes)
 endif
 src/net/jc_http.o: JC_CFLAGS += $(CURL_HDR_CFLAGS)
 
-LDLIBS   += $(SANFLAGS)
+LDLIBS   += $(SANFLAGS) $(COVFLAGS)
 # Link-time flags. The size profile adds section GC + strip (and -flto with LTO);
 # they sit before the objects on the link line. `-ffunction-sections
 # -fdata-sections` in JC_CFLAGS is what makes --gc-sections effective.
@@ -1298,6 +1320,11 @@ HARNESS_WATCH_GATE = src/harness/jc_hp_watchgate.o
 HARNESS_WATCH_UNITS = src/harness/jc_hp_watchunits.o
 HARNESS_WATCH = $(HARNESS_WATCH_GATE) $(HARNESS_WATCH_UNITS)
 
+# M1229 (D9, batch H13): the `park units` body -- the systemd jhp-park.{service,path}
+# files, generated not hand-written. NOT in LIB_OBJ/LIB_SRC; harness binary
+# only.
+HARNESS_PARK_UNITS = src/harness/jc_hp_parkunits.o
+
 # M1154 (H9b T2): the `gate run --stage ledger` body (the gate ledger, the
 # C89 port of ledger.sh + the DD11 accept list). The pure classification
 # core is unit-tested by tests/test_gateledger.c, so jc_hp_gateledger.o is
@@ -1374,6 +1401,24 @@ HARNESS_LAND = src/harness/jc_harness_land.o
 # (tests/smoke/harness_repin.sh, 19 cells) is the tooth.
 HARNESS_REPIN = src/harness/jc_harness_repin.o
 
+# M1258 (batch G, card [109]): the `keep-going` command, the C89 port of the
+# lead's keep-going recipe (the pre-READY long check as one command). Like
+# HARNESS_REPIN it is deliberately NOT in LIB_OBJ/LIB_SRC; it is a
+# prerequisite of the harness binary only, where `keep-going` is wired into
+# the dispatch. Its git children run through jc_hp_git_run (the repin's b18
+# idiom); the detached child goes through jc_spawn (the session-leader
+# proof, b7); the smoke driver (tests/smoke/harness_keepgoing.sh, 13 cells)
+# is the tooth.
+HARNESS_KEEPGOING = src/harness/jc_harness_keepgoing.o
+
+# M1232 (H14, wave 1): the `review` command -- the C89 port of the hardening
+# drive's review.sh + review-note.sh + reviewer-prompt.txt (the reviewer,
+# 3 surfaces: plain review, calibrate, note). Like HARNESS_LAND it is
+# deliberately NOT in LIB_OBJ/LIB_SRC; it is a prerequisite of the harness
+# binary only, where `review` is wired into the dispatch (it spawns the
+# review JICHI through jc_spawn with the env-based key, M1052 idiom).
+HARNESS_REVIEW = src/harness/jc_harness_review.o
+
 # M1213 (H12, stretch S1; SV:0433's option (a)): the model-failure stretch
 # line (jc_pagestretch_line, the productized form of the lead's C89 oracle
 # page_stretch_oracle.c). Deliberately NOT in LIB_OBJ/LIB_SRC; harness
@@ -1413,7 +1458,7 @@ TT_CFLAGS  = $(STD) $(WARN) -D_XOPEN_SOURCE=600 $(INCLUDE)
 TT_BIN     = tests/tools/mockmodel tests/tools/ptydrive tests/tools/jsonq \
              tests/tools/sockq tests/tools/mocklsp tests/tools/lo_up \
              tests/tools/udpblack tests/tools/rsshwm tests/tools/keyprobe \
-             tests/tools/sockbind tests/tools/longredirect
+             tests/tools/sockbind tests/tools/longredirect tests/tools/sigdfl
 TT_CORE_OBJ = tests/tools/mm_core.o tests/tools/pd_core.o tests/tools/jq_core.o \
               tests/tools/tt_mult.o tests/tools/tt_wait.o
 
@@ -1674,8 +1719,8 @@ $(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(CONVERT_CORE)
 $(CONVERT_BIN): $(CONVERT_MAIN) $(CONVERT_CORE) $(LIB_OBJ)
 	$(CC) $(JC_LDFLAGS) $(LDFLAGS) $(CONVERT_MAIN) $(CONVERT_CORE) $(LIB_OBJ) $(LDLIBS) -o $@
 
-$(HARNESS_BIN): $(HARNESS_MAIN) $(HARNESS_CONFIG) $(HARNESS_DOCTOR) $(HARNESS_INIT) $(HARNESS_MIRROR) $(HARNESS_PUSH) $(HARNESS_PUSH_RECORDS) $(HARNESS_PUSH_TICK) $(HARNESS_PUSH_BACKLOG) $(HARNESS_PUSH_UNITS) $(HARNESS_PUSH_RUNDRIVE) $(HARNESS_CRED) $(HARNESS_RUN) $(HARNESS_HANDOFF) $(HARNESS_DRIVE) $(HARNESS_NOTIFY) $(HARNESS_WATCH) $(HARNESS_GATE_LEDGER) $(HARNESS_GATE_VERDICT) $(HARNESS_GATE_SWEEP) $(HARNESS_GATE_CI) $(HARNESS_GATE_REF) $(HARNESS_GATE) $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) $(CONVERT_CORE) $(LIB_OBJ)
-	$(CC) $(JC_LDFLAGS) $(LDFLAGS) $(HARNESS_MAIN) $(HARNESS_CONFIG) $(HARNESS_DOCTOR) $(HARNESS_INIT) $(HARNESS_MIRROR) $(HARNESS_PUSH) $(HARNESS_PUSH_RECORDS) $(HARNESS_PUSH_TICK) $(HARNESS_PUSH_BACKLOG) $(HARNESS_PUSH_UNITS) $(HARNESS_PUSH_RUNDRIVE) $(HARNESS_CRED) $(HARNESS_RUN) $(HARNESS_HANDOFF) $(HARNESS_DRIVE) $(HARNESS_NOTIFY) $(HARNESS_WATCH) $(HARNESS_GATE_LEDGER) $(HARNESS_GATE_VERDICT) $(HARNESS_GATE_SWEEP) $(HARNESS_GATE_CI) $(HARNESS_GATE_REF) $(HARNESS_GATE) $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) $(CONVERT_CORE) $(LIB_OBJ) $(LDLIBS) -o $@
+$(HARNESS_BIN): $(HARNESS_MAIN) $(HARNESS_CONFIG) $(HARNESS_DOCTOR) $(HARNESS_INIT) $(HARNESS_MIRROR) $(HARNESS_PUSH) $(HARNESS_PUSH_RECORDS) $(HARNESS_PUSH_TICK) $(HARNESS_PUSH_BACKLOG) $(HARNESS_PUSH_UNITS) $(HARNESS_PUSH_RUNDRIVE) $(HARNESS_CRED) $(HARNESS_RUN) $(HARNESS_HANDOFF) $(HARNESS_DRIVE) $(HARNESS_NOTIFY) $(HARNESS_WATCH) $(HARNESS_GATE_LEDGER) $(HARNESS_GATE_VERDICT) $(HARNESS_GATE_SWEEP) $(HARNESS_GATE_CI) $(HARNESS_GATE_REF) $(HARNESS_GATE) $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) $(HARNESS_KEEPGOING) $(HARNESS_REVIEW) $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) $(HARNESS_PARK_UNITS) $(CONVERT_CORE) $(LIB_OBJ)
+	$(CC) $(JC_LDFLAGS) $(LDFLAGS) $(HARNESS_MAIN) $(HARNESS_CONFIG) $(HARNESS_DOCTOR) $(HARNESS_INIT) $(HARNESS_MIRROR) $(HARNESS_PUSH) $(HARNESS_PUSH_RECORDS) $(HARNESS_PUSH_TICK) $(HARNESS_PUSH_BACKLOG) $(HARNESS_PUSH_UNITS) $(HARNESS_PUSH_RUNDRIVE) $(HARNESS_CRED) $(HARNESS_RUN) $(HARNESS_HANDOFF) $(HARNESS_DRIVE) $(HARNESS_NOTIFY) $(HARNESS_WATCH) $(HARNESS_GATE_LEDGER) $(HARNESS_GATE_VERDICT) $(HARNESS_GATE_SWEEP) $(HARNESS_GATE_CI) $(HARNESS_GATE_REF) $(HARNESS_GATE) $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) $(HARNESS_KEEPGOING) $(HARNESS_REVIEW) $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) $(HARNESS_PARK_UNITS) $(CONVERT_CORE) $(LIB_OBJ) $(LDLIBS) -o $@
 
 # First-party objects.
 %.o: %.c
@@ -1776,6 +1821,13 @@ tests/tools/rsshwm: tests/tools/rsshwm.c
 tests/tools/keyprobe: tests/tools/keyprobe.c src/util/jc_sha256.c
 	$(CC) $(TT_CFLAGS) tests/tools/keyprobe.c src/util/jc_sha256.c -o $@
 
+# sigdfl: set SIGPIPE to its default, then become a command. The smoke tier's
+# runner starts each driver through it, because a tier started from a parent
+# that ignores SIGPIPE hands the ignore to every driver and no shell can take
+# it back (docs/SIGPIPE_TUTORIAL.md). Plain POSIX: sigaction and execvp.
+tests/tools/sigdfl: tests/tools/sigdfl.c
+	$(CC) $(TT_CFLAGS) tests/tools/sigdfl.c -o $@
+
 .PHONY: smoke-tools smoke check-target
 smoke-tools: $(TT_BIN)
 
@@ -1865,7 +1917,8 @@ tests/tools/vtdrive: tests/tools/vtdrive.c tests/tools/pd_core.c \
 
 # Fuzz sweep (M123): always under ASan+UBSan -- that is what catches the bugs.
 # `make fuzz`                        bounded sweep over every target
-# `make fuzz TARGET=json ITERS=1e7`  hunt one target hard
+# `make fuzz TARGET=json ITERS=10000000`  hunt one target hard (a whole
+#                                     number: 1e7 is refused, it used to be read as 1)
 # `make fuzz JC_FUZZ_SEED=0x1234`    reproduce a specific run (env var)
 # A clean rebuild forces SAN objects (the shared LIB_OBJ is otherwise non-SAN).
 #
@@ -1900,7 +1953,7 @@ $(FUZZ_BIN): $(FUZZ_OBJ) $(LIB_OBJ) $(CONVERT_CORE)
 # Findings go in the same corpus dirs the deterministic runner replays forever.
 LF_BIN      = run_fuzz_lf
 LF_OBJ      = tests/fuzz/jc_fuzz_libfuzzer.o $(FUZZ_TARGET_OBJ)
-LF_SAN      = -fsanitize=fuzzer,address,undefined
+LF_SAN      = -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all
 LF_LDFLAGS ?=
 LF_ARGS    ?=
 
@@ -1920,6 +1973,33 @@ libfuzz:
 $(LF_BIN): $(LF_OBJ) $(LIB_OBJ) $(CONVERT_CORE)
 	$(CC) $(JC_LDFLAGS) $(LDFLAGS) $(LF_LDFLAGS) $(LF_OBJ) $(LIB_OBJ) $(CONVERT_CORE) \
 	    $(LDLIBS) $(LF_SAN) -o $@
+
+# The deep pass: libFuzzer over EVERY target for a stated time, outside the
+# gate, with a record (scripts/fuzz-deep.sh says why it is not a gate stage).
+# Unlike `make libfuzz`, which grows the corpus directory in the tree during a
+# hunt by hand, this writes nothing into the tree: the record, the new corpus
+# files and the findings go to OUT, which must be outside it.
+#
+#   make fuzz-deep CC=clang OUT=<dir>
+#   make fuzz-deep CC=clang OUT=<dir> FUZZ_DEEP_SECONDS=600 TARGETS="glob json"
+#
+# FUZZ_DEEP_SECONDS is per target. Its default, 60, is the time of the
+# measurement that found the exponential glob matcher from an empty corpus
+# (the review of 2026-11-24, finding F27): long enough to have found a real
+# defect once, short enough that 24 targets end within half an hour. It is a
+# budget for a search, not a bound on anything jichi does.
+FUZZ_DEEP_SECONDS ?= 60
+.PHONY: fuzz-deep
+fuzz-deep:
+	@$(CC) --version 2>/dev/null | grep -qi clang || { \
+	  echo "fuzz-deep: needs clang (libFuzzer is a clang runtime)."; \
+	  echo "  make fuzz-deep CC=clang OUT=<dir outside the tree>"; exit 2; }
+	@test -n "$(OUT)" || { \
+	  echo "fuzz-deep: set OUT=<dir>, a directory OUTSIDE the tree for the run's record,"; \
+	  echo "  its new corpus files and its findings. Nothing is written into the tree."; exit 2; }
+	$(MAKE) clean
+	$(MAKE) FUZZ=1 $(LF_BIN)
+	@CC="$(CC)" sh scripts/fuzz-deep.sh --out "$(OUT)" --seconds "$(FUZZ_DEEP_SECONDS)" $(TARGETS)
 
 # Full local quality gate, mirroring the per-commit checks: build + unit tests
 # under gcc and clang with -Werror, an ASan/UBSan test run, and valgrind. Needs
@@ -2312,8 +2392,9 @@ clean:
 	      $(HARNESS_CRED) $(HARNESS_RUN) $(HARNESS_HANDOFF) \
 	     $(HARNESS_DRIVE) $(HARNESS_NOTIFY) $(HARNESS_WATCH) \
 	     $(HARNESS_GATE_LEDGER) $(HARNESS_GATE_VERDICT) $(HARNESS_GATE_SWEEP) $(HARNESS_GATE_CI) $(HARNESS_GATE_REF) $(HARNESS_GATE) \
-	     $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) \
-	     $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) \
+	     $(HARNESS_GATE_UNITS) $(HARNESS_LAND) $(HARNESS_REPIN) $(HARNESS_KEEPGOING) \
+		     $(HARNESS_PAGE) $(HARNESS_PARK) $(HARNESS_PAGESTRETCH) $(HARNESS_CHECKIN_RED) $(HARNESS_CHECKIN) $(HARNESS_PARK_UNITS) \
+	     $(HARNESS_REVIEW) \
 	     editors/emacs/jichi.elc \
 	      $(FUZZ_BIN) $(FUZZ_OBJ) $(LF_BIN) $(LF_OBJ) \
 	      $(TT_BIN) $(TT_CORE_OBJ) tests/tools/xdrive \
@@ -2324,6 +2405,69 @@ clean:
 # the cleanup M586 points people at to undo exactly that damage.
 	rm -f $(STAMP) $(STAMP).new
 	find . -name '*.d' -delete
+# What a COV=1 build and its run leave beside the objects, and what gcov writes
+# when it is run by hand. A measurement must not dirty the tree it measured.
+	find . \( -name '*.gcno' -o -name '*.gcda' -o -name '*.gcov' \) -delete
+
+# What the tests reach, as a number (COV=1 above; docs/BUILD.md).
+#   make cov         self-test the report script, build everything with COV=1
+#                    from clean, run the unit suite, print lines and branches
+#                    per directory
+#   make cov-report  print the report again from the data that is there
+#   make cov-clean   remove the coverage files only
+# The self-test comes first on purpose: it checks, on a three-file fixture, that
+# a file which was compiled and never ran is in the report. A report that left
+# such files out would look better than the truth and nothing would say so.
+.PHONY: cov cov-report cov-clean
+cov:
+	@CC="$(CC)" sh tests/cov/selftest.sh
+	$(MAKE) clean
+# `all` as well as `test`: the unit suite links the library and not the three
+# programs' own files (main.c and the harness's verbs), and a file that is not
+# compiled has no .gcno and would be missing from the report without a word.
+	$(MAKE) COV=1 all test
+	@COV_CC="$(CC)" sh scripts/cov-report.sh
+
+cov-report:
+	@COV_CC="$(CC)" sh scripts/cov-report.sh
+
+# What the unit suite and the smoke tier reach TOGETHER (2026-12-03). `make cov`
+# measures the unit suite, which reaches almost nothing of main.c, the harness
+# and the terminal interface; the smoke tier is what tests those. Measured on
+# 2026-11-28: 36.2 % of the lines by the unit suite alone, 79.1 % by both.
+#   make cov-smoke            COV=1 from clean, the unit suite, the whole smoke
+#                             tier (keep-going) on the same binaries, the report
+#   make cov-smoke FAULT=1    the same on a FAULT=1 build, on which the
+#                             error-path drivers run instead of skipping; the
+#                             fault injector is then in the denominator, and the
+#                             report's first line says so
+# The script checks itself and names a driver that failed; see its header. It
+# takes the tier's time, most of an hour here. Like `make cov`, not a stage of
+# `make ci`: the gate gives a verdict and this gives a number, and no coverage
+# figure is a gate (the operator's decision of 2026-12-02).
+.PHONY: cov-smoke
+cov-smoke:
+	@CC="$(CC)" sh tests/cov/selftest.sh
+	$(MAKE) clean
+	$(MAKE) COV=1 all test smoke-tools
+	@COV_CC="$(CC)" COV_SMOKE_FAULT="$(FAULT)" sh scripts/cov-smoke.sh
+
+# What the fuzz corpora reach (2026-11-28): run_fuzz built with COV=1, every
+# target's corpus replayed alone and all together, lines and branches per target.
+# A target that replays its corpus and reaches almost nothing is green in every
+# gate; this is the command that shows it. It checks its own sums (see the
+# script's header). Not a stage of `make ci`, for the reason given at COV=1.
+#   make fuzz-cov                          the table, and the ten files with the
+#                                          most never-entered functions
+#   make fuzz-cov FUZZ_COV_FUNCTIONS=1     every such function by name
+.PHONY: fuzz-cov
+fuzz-cov:
+	$(MAKE) clean
+	$(MAKE) COV=1 $(FUZZ_BIN)
+	@COV_CC="$(CC)" sh scripts/fuzz-cov.sh $(if $(FUZZ_COV_FUNCTIONS),--functions)
+
+cov-clean:
+	find . \( -name '*.gcno' -o -name '*.gcda' -o -name '*.gcov' \) -delete
 
 # Header-dependency files emitted by -MMD (regenerated on every compile).
 # M1204 (board card 95, SV:0651): this -include must name every harness object
@@ -2334,10 +2478,10 @@ clean:
 -include $(LIB_OBJ:.o=.d) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) \
 	$(CONVERT_MAIN:.o=.d) $(CONVERT_CORE:.o=.d) $(TT_CORE_OBJ:.o=.d) \
 	$(HARNESS_MAIN:.o=.d) \
-	$(HARNESS_GATE_LEDGER:.o=.d) $(HARNESS_GATE_VERDICT:.o=.d) $(HARNESS_GATE_SWEEP:.o=.d) $(HARNESS_GATE_CI:.o=.d) $(HARNESS_GATE_REF:.o=.d) $(HARNESS_GATE:.o=.d) $(HARNESS_GATE_UNITS:.o=.d) $(HARNESS_LAND:.o=.d) $(HARNESS_REPIN:.o=.d) $(HARNESS_PAGE:.o=.d) $(HARNESS_PARK:.o=.d) $(HARNESS_PAGESTRETCH:.o=.d) \
+	$(HARNESS_GATE_LEDGER:.o=.d) $(HARNESS_GATE_VERDICT:.o=.d) $(HARNESS_GATE_SWEEP:.o=.d) $(HARNESS_GATE_CI:.o=.d) $(HARNESS_GATE_REF:.o=.d) $(HARNESS_GATE:.o=.d) $(HARNESS_GATE_UNITS:.o=.d) $(HARNESS_LAND:.o=.d) $(HARNESS_REPIN:.o=.d) $(HARNESS_KEEPGOING:.o=.d) $(HARNESS_REVIEW:.o=.d) $(HARNESS_PAGE:.o=.d) $(HARNESS_PARK:.o=.d) $(HARNESS_PAGESTRETCH:.o=.d) \
 	$(HARNESS_CONFIG:.o=.d) $(HARNESS_DOCTOR:.o=.d) $(HARNESS_INIT:.o=.d) \
 	$(HARNESS_MIRROR:.o=.d) $(HARNESS_PUSH:.o=.d) $(HARNESS_PUSH_RECORDS:.o=.d) \
 	$(HARNESS_PUSH_TICK:.o=.d) $(HARNESS_PUSH_BACKLOG:.o=.d) $(HARNESS_PUSH_UNITS:.o=.d) \
 	$(HARNESS_PUSH_RUNDRIVE:.o=.d) $(HARNESS_CHECKIN_RED:.o=.d) $(HARNESS_CHECKIN:.o=.d) $(HARNESS_CRED:.o=.d) $(HARNESS_RUN:.o=.d) \
 	$(HARNESS_HANDOFF:.o=.d) $(HARNESS_DRIVE:.o=.d) $(HARNESS_NOTIFY:.o=.d) \
-	$(HARNESS_WATCH_GATE:.o=.d) $(HARNESS_WATCH_UNITS:.o=.d)
+	$(HARNESS_WATCH_GATE:.o=.d) $(HARNESS_WATCH_UNITS:.o=.d) $(HARNESS_PARK_UNITS:.o=.d)

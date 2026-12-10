@@ -252,7 +252,7 @@ milestones. What is missing is the public page that says what a whole drive taug
   and an ANECDOTES entry where an investigation taught something.
 - **The drive itself is in `docs/internal/`, by design:** threadwork's findings N1 to N52 with
   their measurements, and the workstation's replies. They name the gateway, the drive's runs and
-  the team's clone, which the public tree must not ([`internal/README.md`](../internal/README.md)).
+  the team's clone, which the public tree must not (`docs/internal/README.md` (internal; not part of a public snapshot)).
 - **What no page does:** tell the public what the demos drive and the rehearsals taught as a
   whole. A ROADMAP entry says what one milestone fixed. The internal handoff says what happened on
   one night. Nothing says which classes of failure recurred, what jichi could not see, or what a
@@ -327,7 +327,7 @@ mode 0600 does not help either: the model's shell runs as the same user, the pat
 only the file tools, and the Landlock shell fence (M831) fences writes, not reads.
 
 The second probe found this class in one of jichi's own pages. It is a security finding, so, as
-[`internal/README.md`](../internal/README.md) asks, its mechanism and fix are in an internal note
+`docs/internal/README.md` (internal; not part of a public snapshot) asks, its mechanism and fix are in an internal note
 until the fix lands, and this page names only the class.
 
 *Added later on 2026-10-03: step 4.1 is done. M894 corrected that page, `DEPLOYMENT.md` §4c: its

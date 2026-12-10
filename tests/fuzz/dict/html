@@ -1,0 +1,20 @@
+# words of the format the html target parses, one per line
+<p>
+</p>
+<script>
+</script>
+<style>
+</style>
+<!--
+-->
+&amp;
+&#
+&#x
+<br/>
+<pre>
+</pre>
+<li>
+<a href="
+">
+<title>
+</title>

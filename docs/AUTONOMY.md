@@ -423,7 +423,10 @@ catches the class, not its most famous member.
 `--edit-scope <glob>` (repeatable) restricts the **`edit_file` / `write_file` /
 `apply_patch`** tools to matching paths; an out-of-scope edit is refused and the
 model is told so. Globs support `?`, `*` (within a path segment) and `**`
-(across segments), e.g. `src/**`, `tests/*.c`.
+(across segments), e.g. `src/**`, `tests/*.c`. A glob is matched against the path
+relative to the workspace root, so an absolute glob such as `/home/you/proj/**` matches
+no file in the workspace; jichi warns about one when it reads the flag, as it does
+about a glob holding whitespace.
 
 **Delegated agents are held to the same scope (M133).** The fence now applies at
 *any* agent depth, so a `spawn_subagent` child or a `spawn_parallel` write child
@@ -518,6 +521,30 @@ Unlike edit-scope it also covers **reads**, and it applies to the ACP fs delegat
 too. Companion resource bounds landed alongside it: a 64 MB cap on a single file
 read, path-length errors instead of silent truncation, and a cap on untrusted SSE
 field growth.
+
+**A value jichi cannot read.** `"pathFence": "ture"` is not true and not false. jichi
+reads such a value as **on**, in every mode: a typo never opens the boundary it was
+written to close. One line at load time names the key and the value, and `jichi
+doctor` shows it as a problem. How loud that report is, is a setting of its own:
+
+```jsonc
+{ "strictness": { "unreadableFence": "refuse" } }
+```
+
+- **`warn`** (the default) prints the line and the run starts, fenced.
+- **`refuse`** does not start a run on such a configuration: exit code 2, no request
+  to a model, and one line that names the key, the value and this setting. `doctor`,
+  `trust` and the config commands still run, because they are how you find and repair
+  the value. An unattended drive that must not run on a config its writer did not
+  mean sets `refuse`. `jichi config validate` fails for such a configuration, with
+  the same sentence the refused run prints: an OK from `validate` means jichi will
+  run the file.
+- There is no `off`. The reading is strict whatever the setting says, and a report
+  that can be switched off is the silence this rule ended.
+- A word on the setting itself that is neither `warn` nor `refuse` is named at load
+  time, and `warn` stays in effect.
+
+The same holds for `selfReview`.
 
 **Reference roots (M54).** When the work legitimately needs to *read* a tree
 outside the workspace — a read-only upstream you port from, a shared spec — you

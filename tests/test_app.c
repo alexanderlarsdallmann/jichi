@@ -5,6 +5,7 @@
 
 #include "jc_test.h"
 #include "jc_app.h"
+#include "jc_eventlog.h"   /* def-415: the once-per-process event */
 #include "jc_perm.h"   /* JC_MODE_* */
 #include "jc_reread.h"
 #include "jc_mem.h"
@@ -508,6 +509,59 @@ static void test_readonly_pinned(void)
     JC_CHECK(a.readonly == 0 && a.auto_approve == 1);
 }
 
+/* def-415: the configuration's unreadable fence keys are written to the
+ * telemetry log ONCE per process, however many top-level turns the process
+ * runs (a TUI session, a daemon, a workflow). The smoke cell's run has one
+ * turn, so "once" is held here: two calls, as two turns make them, and one
+ * event per key in the log. (Found by perturbation: with the once-guard
+ * removed, no smoke cell went red.) */
+static void test_fence_unreadable_once(void)
+{
+    struct jc_app app;
+    struct jc_eventlog log;
+    const char *path = jc_test_tmp("jichi_test_fence_unreadable.jsonl");
+    char buf[4096];
+    FILE *f;
+    size_t n;
+    int events = 0;
+    const char *p;
+
+    remove(path);
+    memset(&app, 0, sizeof app);
+    if (!JC_REQUIRE(jc_eventlog_open(&log, path, "sess-f", JC_EVENTLOG_METRICS)
+                    == JC_OK)) {
+        return;
+    }
+    app.telemetry = &log;
+    jc_snprintf(app.config.path_fence_unreadable,
+                sizeof app.config.path_fence_unreadable, "%s", "\"ture\"");
+    jc_snprintf(app.config.self_review_unreadable,
+                sizeof app.config.self_review_unreadable, "%s", "7");
+    jc_app_telem_config_fences(&app, "warn");   /* the first turn  */
+    jc_app_telem_config_fences(&app, "warn");   /* a second turn   */
+    jc_app_telem_config_fences(&app, "warn");   /* and a third     */
+    jc_eventlog_close(&log);
+    f = fopen(path, "rb");
+    if (!JC_REQUIRE(f != NULL)) {
+        return;
+    }
+    n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = '\0';
+    fclose(f);
+    for (p = buf; (p = strstr(p, "fence_unreadable")) != NULL; p++) {
+        events++;
+    }
+    JC_CHECK(events == 2);                       /* one per key, not six */
+    JC_CHECK(strstr(buf, "pathFence") != NULL);
+    JC_CHECK(strstr(buf, "selfReview") != NULL);
+    JC_CHECK(strstr(buf, "ture") != NULL);
+    /* an app with no telemetry log: nothing to write, and no crash */
+    memset(&app, 0, sizeof app);
+    jc_app_telem_config_fences(&app, "warn");
+    jc_app_telem_config_fences(NULL, "warn");
+    remove(path);
+}
+
 void test_app(void)
 {
     test_readonly_pinned();
@@ -520,4 +574,5 @@ void test_app(void)
     test_run_command_timeout();
     test_run_command_every_stderr();
     test_reread_check();
+    test_fence_unreadable_once();
 }

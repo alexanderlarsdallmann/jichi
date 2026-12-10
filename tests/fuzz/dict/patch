@@ -1,0 +1,11 @@
+# words of the format the patch target parses, one per line
+\n
+\x20\x20
+\t
+(
+)
+{
+}
+;
+_
+\x20=\x20

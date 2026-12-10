@@ -80,6 +80,22 @@ instrument.** Include a check whose job is to prove the probe can fire — e.g.
 `describe_names_lint` check 5 asserts an invented flag *is* rejected, so that
 check 4's "every advertised flag is accepted" means something.
 
+**A measurement has an instrument too, and a wrapper is part of it.** To see how the smoke
+tier behaves when SIGPIPE is ignored, I ran it as `( trap '' PIPE; nice -n 19 sh
+tests/smoke/run.sh )`, got a clean result twice, and reported it. Neither run was under that
+condition: the `nice` on that machine gives SIGPIPE back its default before it starts its
+command. Two things would have shown it at once, and both come before the long run:
+
+```sh
+# 1. Read the condition from INSIDE what you measure, through the exact command:
+nice -n 19 sh -c 'trap "" PIPE; exec sh -c "grep SigIgn /proc/self/status"'
+# 2. Plant the fault you are looking for and see it reported through that command.
+```
+
+The command that was meant to set a condition is a statement of intent. The evidence is what
+the measured process says about itself.
+[`SIGPIPE_TUTORIAL.md`](SIGPIPE_TUTORIAL.md) tells this one in full.
+
 ## 3. State the universe, and floor the extraction
 
 Every set-difference check is clean against an empty set. So assert the size

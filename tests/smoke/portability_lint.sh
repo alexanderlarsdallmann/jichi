@@ -20,7 +20,7 @@
 # Compiles nothing and runs no jichi (hence *_lint.sh).
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 44
+t_plan 45
 
 mk="$SMOKE_ROOT/Makefile"
 plat="$SMOKE_ROOT/src/platform/jc_platform_posix.c"
@@ -1941,6 +1941,31 @@ elif [ -z "$_tm_late" ]; then
     t_ok "every _XOPEN_SOURCE-700 file includes <time.h> first ($_tm_n files read)"
 else
     t_fail "_XOPEN_SOURCE-700 file(s) whose first #include is not <time.h>: $_tm_late-- old glibc leaves struct timespec incomplete in <sys/stat.h> (M1177)"
+fi
+
+# --- 45: no C99 floating-point classification macro in first-party C (REL-0160b) ---
+# THE DEFECT THIS EXISTS FOR. M1280 (2026-12-05) wrote `isfinite(v)` in
+# src/json/jc_json.c. isfinite, isnan, isinf, fpclassify, signbit and isnormal are
+# C99 <math.h> macros, not C89. glibc implements them with a compiler builtin, so
+# every gcc and clang build of the gate stayed warning-free; musl implements
+# them with `long long` bit tricks, so every zig/musl target of the architecture
+# sweep failed WERROR=1 with -Wlong-long (2026-12-07, the 0.16.0 pre-cut sweep).
+# Check 6 could not see it: the source never spells `long long`, the macro's
+# expansion does. Same extraction as check 6: comment lines are not code. The
+# C89 spelling of "finite" is `v == v && v - v == 0.0`.
+c99fp_hits() {
+    grep -rnE '(^|[^A-Za-z0-9_])(isfinite|isnan|isinf|fpclassify|signbit|isnormal)[ \t]*\(' \
+        "$SMOKE_ROOT/src" "$SMOKE_ROOT/include" 2>/dev/null |
+    awk '{ code = $0
+           sub(/^[^:]*:[^:]*:/, "", code)
+           sub(/^[ \t]+/, "", code)
+           if (code !~ /^[*\/]/) print }'
+}
+c99fp=$(c99fp_hits | wc -l | tr -d ' ')
+if [ "$c99fp" -eq 0 ]; then
+    t_ok "no C99 classification macro (isfinite/isnan/isinf/fpclassify/signbit/isnormal) in first-party code"
+else
+    t_fail "$c99fp use(s) of a C99 classification macro -- not C89; musl expands it to long long (WERROR=1 fails): $(c99fp_hits | head -3 | tr '\n' ' ')"
 fi
 
 t_done

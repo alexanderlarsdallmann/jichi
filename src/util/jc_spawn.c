@@ -11,6 +11,7 @@
  * BOTH backends of one binary, so a ritual present in one and missing in the
  * other goes red in the gate rather than on a fork-less port. */
 
+#include "jc_childexit.h"
 #include "jc_spawn.h"
 #include "jc_proc.h"
 #include "jc_vec.h"
@@ -161,7 +162,7 @@ static void child_run(const struct jc_spawn_req *req)
     child_wire_fd(req->fd_stderr, 2);
     if (req->cwd != NULL && req->cwd[0] != '\0') {
         if (chdir(req->cwd) != 0) {
-            _exit(126);
+            JC_CHILD_EXIT(126);
         }
     }
     if (req->scrub_env) {
@@ -180,7 +181,7 @@ static void child_run(const struct jc_spawn_req *req)
         jc_proc_child_sigreset();  /* M461 */
         execl(jc_shell_path(), "sh", "-c", req->shell_cmd, (char *)NULL);
     }
-    _exit(127);
+    JC_CHILD_EXIT(127);
 }
 
 static jc_status spawn_fork(const struct jc_spawn_req *req, pid_t *pid_out)

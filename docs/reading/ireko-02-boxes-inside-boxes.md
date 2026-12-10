@@ -121,8 +121,10 @@ Three details deserve a second look.
   after it, so `depth` always says how many boxes are open.
 - **The `default` arm** sends every other character to `parse_number` without
   checking that it can start a number. One that cannot, such as `x`, is refused,
-  because `parse_number` collects nothing. But `parse_number`'s idea of a number is
-  wider than JSON's: "Try it" measures `[e]` parsing as `[0]`. Chapter 4 reads why.
+  because `parse_number` collects nothing. One that can stand *inside* a number, such as `e`, is
+  collected, and since 2026-12-04 it is refused all the same, because the collected text must be
+  a number as a whole ("Try it" measures `[e]`; until then it parsed as `[0]`). `parse_number`'s
+  idea of a number is still a little wider than JSON's: `+1` and `01` pass. Chapter 4 reads why.
 
 ## The small boxes: `parse_literal`
 
@@ -279,10 +281,15 @@ The entry point ties the pieces together:
 cJSON *cJSON_Parse(const char *value)
 {
 ...
+    /* M1094 (G3); M1278: BEFORE the NULL test -- a NULL argument is a call
+     * (the header says the flag describes the most recent cJSON_Parse call)
+     * and it is not a cap refusal, so it must read 0; a parse refused by the
+     * cap followed by cJSON_Parse(NULL) used to leave the stale 1. Every
+     * return path now starts from the cleared flag. */
+    g_cjson_last_parse_refused_by_cap = 0;
     if (value == NULL) {
         return NULL;
     }
-    g_cjson_last_parse_refused_by_cap = 0; /* M1094 (G3) */
     c.p = value;
     c.end = value + strlen(value);
 ...
@@ -335,7 +342,8 @@ on the machine chapter 1 measured. The comment above the second limit:
 ```c src/json/cJSON.c
 /* Hard bound on the number of nodes ONE parse allocates (M1089, A-06).
  * M472's depth cap bounds nesting, but not node count: every value is a
- * malloc'd 64-byte node, so a dense array of small numbers is one node per
+ * malloc'd 72-byte node (72 on x86-64, since M1085's tail; 64 before it), so a
+ * dense array of small numbers is one node per
  * element, and a large-but-valid reply expands ~40x its bytes into tree
  * memory while it is parsed. The lead confirmed on head: a 1,000,000-element
  * array of numbers (1.9 MB) parses into ~78 MB peak RSS, delta 77,952 KB.
@@ -414,14 +422,16 @@ message and in the telemetry. jichi also prints one `[jichi warn]` line to stand
 What the flag is, and is not. It is **one global variable** for the whole process,
 which is safe because only one thread ever calls `cJSON_Parse`: jichi's own code creates no thread
 (a search of `src/` finds no `pthread_create`), and the libcurl it links may start a short-lived
-thread to look up a host name, but never touches JSON there. It is **reset after the NULL check**, so `cJSON_Parse(NULL)` leaves
-it as the previous parse set it; measured for this chapter with cap 1: parse `[1]`
-(flag 1), then `cJSON_Parse(NULL)` (flag still 1). The readers never pass NULL. It
+thread to look up a host name, but never touches JSON there. It is **reset before the NULL
+check**, so `cJSON_Parse(NULL)` reads 0 -- a NULL argument is itself the most recent call, and
+it is not a cap refusal, so the flag that "describes the last call" must say nothing about the
+one before it. The readers never pass NULL. Until M1278 (2026-12-05) the reset came after the
+NULL check, so a `cJSON_Parse(NULL)` left the flag as the previous parse set it; measured for
+this chapter then with cap 1: parse `[1]` (flag 1), then `cJSON_Parse(NULL)` (flag still 1). It
 answers "did the cap stop this parse", **not** "was the document well formed"; "Try
 it" shows a broken document that reads 1. And it is **not a mark for every loss**: an
-event that is not JSON is still dropped without one, unless it is an `error` event (the elided branch of the OpenAI reader; its code comment says M909,
-the number it had on its branch, and `docs/ROADMAP.md` records it as M914, "an error inside a 200
-stream fails the call, both dialects"). The non-streamed reader,
+event that is not JSON is still dropped without one, unless it is an `error` event (the elided branch of the OpenAI reader; its code comment says M914, and `docs/ROADMAP.md` records it as M914, "an error inside a 200
+stream fails the call, both dialects" -- the batch-12 commit that carried this fix numbered it M909 on its branch before the renumber onto master). The non-streamed reader,
 `src/provider/jc_provider_openai.c:oa_parse_full`, was loud already: it returns
 `JC_ERR_PARSE`.
 
@@ -465,14 +475,15 @@ Why does a parser need such a policy? Because `parse_object` keeps every member,
 JSON's standard, RFC 8259, says only that names "SHOULD be unique". The comment above
 the function says why duplicates are resolved here and not during the parse: replacing
 a member while parsing would cost a search per member, O(n²) per object. So the tree holds both members, printing prints both, and a loop over the members sees both. A
-lookup chooses the last. One other function in this file chooses too, the other way:
-`src/json/cJSON.c:cJSON_ReplaceItemInObject` replaces the **first** member with the key. Measured
-for this chapter: parse `{"model":"a","model":"b"}`, replace `model` with `"c"`, and the tree
-prints `{"model":"c","model":"b"}` while a lookup still returns `"b"`, so the replacement is
-invisible to every reader. jichi's own objects never carry a duplicate, so this bites only a tree
+lookup chooses the last. One other function in this file chooses too:
+`src/json/cJSON.c:cJSON_ReplaceItemInObject`, and since 2026-12-04 it chooses the same way, the
+**last** member with the key. Until then it replaced the **first**. Measured for this chapter on
+the code of that time: parse `{"model":"a","model":"b"}`, replace `model` with `"c"`, and the tree
+printed `{"model":"c","model":"b"}` while a lookup still returned `"b"`, so the replacement was
+invisible to every reader. jichi's own objects never carry a duplicate, so this bit only a tree
 parsed from outside: `src/config/jc_config.c:jc_config_merge_json` looks a key up and then
-replaces it, and with a key written twice in the global config, a project's override of it is
-lost. "What went wrong here" tells why the lookup's choice is about security. "What went wrong here" tells why that choice is about security.
+replaces it, and with a key written twice in the global config, a project's override of it was
+lost. Today the same three steps print `{"model":"a","model":"c"}`, and the lookup returns `"c"`. "What went wrong here" tells why the lookup's choice is about security. "What went wrong here" tells why that choice is about security.
 
 ## Try it
 
@@ -571,13 +582,14 @@ refused (9 bytes in; refused by the node cap: 0)
 refused (7 bytes in; refused by the node cap: 0)
 refused (4 bytes in; refused by the node cap: 0)
 refused (3 bytes in; refused by the node cap: 0)
-[0]
+refused (3 bytes in; refused by the node cap: 0)
 ```
 
 The extra `}` and the trailing ` x` are refused (M1078); `\r\n` is whitespace. The NUL
 case is accepted: 12 bytes went in and the parser saw 7. `truex` is refused by the
 array's next check, not by `parse_literal`. `[1,]` and `[x]` are refused because
-`parse_number` collected nothing, and `[e]` comes back as `[0]`.
+`parse_number` collected nothing. `[e]` is refused one step later: `parse_number` collected the
+`e`, and `strtod` read none of it. (Until 2026-12-04 the last line was `[0]`.)
 
 **3. The depth limit, and the crash it prevents.** `deep N` builds `N` nested arrays
 and parses them. It prints the size before the parse and the verdict after, so a crash
@@ -740,9 +752,9 @@ the tool resolve the same member. The parser and the printer did not change; the
 duplicate is still in the tree and in the hook's input, as step 5 shows. What holds the fix is an invariant, written into the comment above the lookup: every value jichi
 reads goes through that one function. It holds for every read by key, and those are the reads the
 built-in tools make. It is not universal: `src/tools/jc_tool_user.c:user_tool_run` walks a
-user-defined tool's arguments to export each one as `JICHI_ARG_<NAME>`, and
-`cJSON_ReplaceItemInObject` picks the first match. Code that walks the members instead of looking
-a key up is where the hook and jichi could disagree again. `tests/smoke/hooks.sh` now drives the bypass
+user-defined tool's arguments to export each one as `JICHI_ARG_<NAME>`, and until 2026-12-04
+`cJSON_ReplaceItemInObject` picked the first match (it takes the last now). Code that walks the
+members instead of looking a key up is where the hook and jichi could disagree again. `tests/smoke/hooks.sh` now drives the bypass
 with a mock model and checks that the hook's verdict and the written file agree.
 
 The lesson is about agreement, not duplicates. When two programs read the same bytes,
@@ -773,8 +785,9 @@ every caller and check what each one does with it.
 
 <details><summary>Answers</summary>
 
-1. The `default` arm sends `-` to `parse_number`. As with `e`, it is not refused:
-   measured for this chapter, `[-]` parses as `[0]`. Chapter 4 reads why.
+1. The `default` arm sends `-` to `parse_number`. As with `e`, the byte is collected, `strtod`
+   reads no number in it, and the document is refused. Until 2026-12-04 it was not: measured for
+   this chapter then, `[-]` parsed as `[0]`. Chapter 4 reads why.
 2. `parse_value` is the only place where the parser recurses, so one increment and one
    decrement there cover every box. The container functions have several return points each (five in `parse_array`, seven in
    `parse_object`), and a counter decremented at each of them leaks at the first new return someone

@@ -30,18 +30,53 @@
  * would be Makefile churn for nothing.
  *
  *   make libfuzz TARGET=prop_pathfence
+ *
+ * TIME IS AN ORACLE HERE TOO. The deterministic driver fails an input that
+ * needs more processor time than JC_FUZZ_SLOW_MS (one second by default, 0
+ * turns the check off; jc_fuzz_main.c says why and how). This entry point had
+ * no such check: libFuzzer's own -timeout is wall time, 1200 s by default, and
+ * its slow-unit report starts at ten seconds. So the same input was a failure
+ * in the gate and a pass in the deep search. Now the rule is one: the input
+ * runs to its end, is timed with clock(), and over the bound this process
+ * says what it measured and calls abort(). libFuzzer then keeps the input as
+ * a crash file, which is how a slow input gets a name and a place.
  */
 #include "jc_fuzz.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* libFuzzer's contract. Declared here (not in jc_fuzz.h) because nothing in the
- * project calls it -- the fuzzer runtime does. */
+ * project calls them -- the fuzzer runtime does. */
+int LLVMFuzzerInitialize(int *argc, char ***argv);
 int LLVMFuzzerTestOneInput(const unsigned char *data, size_t len);
 
 static jc_fuzz_fn g_fn = NULL;
+static const char *g_name = "";
+static unsigned long g_slow_ms = 1000UL;
+
+/* JC_FUZZ_SLOW_MS: a number as strtoul reads it (decimal, 0x.., 0..), 0 is
+ * "off". Anything that is not wholly a number is a usage error: a typo must
+ * not quietly become "off". */
+static void resolve_slow_ms(void)
+{
+    const char *v = getenv("JC_FUZZ_SLOW_MS");
+    char *end = NULL;
+    unsigned long n;
+
+    if (v == NULL || v[0] == '\0') {
+        return;
+    }
+    n = strtoul(v, &end, 0);
+    if (end == v || *end != '\0') {
+        fprintf(stderr, "jc_fuzz_lf: JC_FUZZ_SLOW_MS must be a number of "
+                        "milliseconds (0 turns the check off), not '%s'\n", v);
+        exit(2);
+    }
+    g_slow_ms = n;
+}
 
 static void resolve_target(void)
 {
@@ -52,6 +87,8 @@ static void resolve_target(void)
         for (i = 0; i < JC_FUZZ_N_TARGETS; i++) {
             if (strcmp(want, JC_FUZZ_TARGETS[i].name) == 0) {
                 g_fn = JC_FUZZ_TARGETS[i].fn;
+                g_name = JC_FUZZ_TARGETS[i].name;
+                resolve_slow_ms();
                 return;
             }
         }
@@ -65,11 +102,40 @@ static void resolve_target(void)
     exit(2);
 }
 
+/* The target is chosen HERE, before libFuzzer runs anything. It used to be
+ * chosen on the first input, and a missing or misspelt JC_FUZZ_TARGET then
+ * called exit(2) from inside the fuzz callback. libFuzzer reads an exit there
+ * as a defect of the target: it printed "fuzz target exited" with a stack,
+ * wrote crash-da39a3ee... (the empty input) into the working directory, which
+ * is the tree, and ended with its own exit 77 after several seconds. A typo in
+ * a variable was reported as a crash of jichi. From here an exit is an exit. */
+int LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+    (void)argc;
+    (void)argv;
+    resolve_target();
+    return 0;
+}
+
 int LLVMFuzzerTestOneInput(const unsigned char *data, size_t len)
 {
     if (g_fn == NULL) {
         resolve_target();
     }
-    g_fn(data, len);
+    {
+        clock_t t0 = clock();
+        double ms;
+        g_fn(data, len);
+        ms = (double)(clock() - t0) * 1000.0 / (double)CLOCKS_PER_SEC;
+        if (g_slow_ms != 0UL && ms > (double)g_slow_ms) {
+            fprintf(stderr,
+                    "FUZZ: %s: one input of %lu byte(s) took %.0f ms of processor "
+                    "time; the bound is %lu ms (JC_FUZZ_SLOW_MS; 0 turns the check "
+                    "off). The input ran to its end: this is a measurement, not a "
+                    "deadline.\n",
+                    g_name, (unsigned long)len, ms, g_slow_ms);
+            abort();
+        }
+    }
     return 0; /* libFuzzer: non-zero is reserved for future use */
 }

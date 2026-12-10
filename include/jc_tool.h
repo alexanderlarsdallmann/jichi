@@ -216,11 +216,21 @@ int jc_tool_unstring_args(cJSON *args, const cJSON *schema);
  *   5. M193: unstring array/object args (using the tool's schema)
  *
  * If repaired_out is non-NULL, *repaired_out is set to 1 when a JSON syntax
- * repair occurred (kind:"repair" in args_repair telemetry), else 0.
- * This is needed for the M353 note that appends to successful repairs. */
+ * repair occurred (kind:"json" in args_repair telemetry), else 0.
+ * This is needed for the M353 note that appends to successful repairs.
+ *
+ * `app` and `quiet` are two questions, and until 2026-12-04 one parameter
+ * answered both. `app` is the run's STATE: steps 2 and 3 read it (was the
+ * last reply cut off; is this a placeholder of a run that elides), so a
+ * caller that passes NULL skips both refusals. `quiet` is whether this call
+ * WRITES: with quiet set, no telemetry event is emitted and no counter moves.
+ * The executor passes (app, 0). The edit-scope fence passes (app, 1): it must
+ * make every decision the executor makes and leave every record to it. It
+ * used to pass (NULL), to keep the records single, and so judged the path of
+ * arguments the executor would refuse to run. */
 cJSON *jc_tool_normalize_args(const char *name, const cJSON *schema,
                               const char *arguments_json, struct jc_app *app,
-                              int *repaired_out);
+                              int quiet, int *repaired_out);
 
 /* Run the read-only assignment-helper tutor sub-agent on `question`; *answer_out
  * is arena-allocated on the per-turn scratch (jc_subagent_answer_into,

@@ -54,6 +54,18 @@
 # and JICHI_BIN took that answer, so a child running "$JICHI_BIN" would start
 # the loader. SKIP without a glibc loader, as cells 9-11.
 #
+# M1274 (2026-12-05, the M1197-c teeth, boards [81]+[84]): the 09:47
+# independent review (LOG run 0070, "Answering the M1197 WEAK row") proved
+# three NAMED pins by hand and left nothing committed that turns red if one
+# regresses. Cells 14-16 are their regression teeth, GREEN when added (the pin
+# holds on this tree; this is NOT a red-first T1 -- the red leg is the lead's
+# teeth probe, a one-hunk perturbation of the pin in a scratch worktree):
+#   14 B4c the directory-ABSENT branch (the no-sources message stands),
+#   15 B5b the search side (a foreign name under the default is refused),
+#   16 [81] the foreign-name-under-default edge (absent dir: no-sources).
+# All three are plain runs of an installed copy -- no loader, no mockmodel --
+# so they do NOT gate on LDSO the way cells 9-13 do.
+#
 # Shape copied from install_no_build.sh: the install runs in a COPY of the tree
 # under DESTDIR so the real tree is never written; the M661 ${MAKE}/smoke_make
 # idiom; the M593 clean-stamp fabricated in $tmp and passed as STAMP=... (the
@@ -80,7 +92,7 @@ rather than for anything about install. Run \`make all\` (check-target does, \
 since M661); mockmodel is tests/tools/mockmodel."
 fi
 
-t_plan 13
+t_plan 16
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -434,6 +446,103 @@ started as \`$LDSO ./usr/local/bin/jichi\`, /proc/self/exe names the loader, and
 would start the loader with jichi's arguments. (rc=$lrc) Saw:
 $(printf '%s\n' "$lout" | head_bytes 300)"
     fi
+fi
+
+# --- cells 14-16 (M1274, board [81]): a THIRD fakeroot, the ABSENT-dir one ---
+# fr3 carries ONLY usr/local/bin/jichi (a copy of the built $BIN) and NO
+# usr/local/share/doc/jichi at all. docs_dir_for_exe (main.c:17530) gates the
+# derived path on jc_is_dir, so the absent directory resolves to NULL, syn_path
+# is NULL, syn_active is false, and with no docs array nsrcs == 0: the
+# no-sources message is the docs surface's answer, and it short-circuits BEFORE
+# any subcommand is parsed. This is the premise cells 6 and 7 only exercise the
+# PRESENT branch of -- they run from fr2, where share/doc/jichi IS installed.
+# No LDSO and no mockmodel: these are plain runs of the installed copy, and the
+# search arm refuses at name resolution (docs_find, main.c:17590) BEFORE any
+# embed or network work, so nothing here needs a live model.
+FR3="$tmp/fr3"
+FR3J="$FR3/usr/local/bin/jichi"
+mkdir -p "$FR3/usr/local/bin"
+cp "$BIN" "$FR3J"
+# A no-docs-array config for fr3 (the fr2_nodocs.json shape, one chat-role mock
+# model entry; the apiBase is unreachable on purpose -- offline is the point).
+cat > "$tmp/fr3_nodocs.json" <<EOF
+{"models":[
+  {"name":"m","provider":"openai","model":"mock","apiBase":"http://127.0.0.1:127.0.0.1","apiKey":"x","roles":["chat"]}
+],
+"snapshots":false,"repoMap":false,"references":false,
+"toolProfile":"full","lowResource":false,"maxRetries":0}
+EOF
+# The exact no-sources message, byte-for-byte (the two adjacent C literals in
+# run_docs, main.c:17651-17652, concatenated) without its trailing newline.
+NOSRC_MSG='(no documentation sources configured; add a "docs": [{"name":...,"path":...}] array to your config)'
+
+# --- cell 14 (M1274 T1, board [81]): B4c the directory-ABSENT branch ----------
+# RED-FIRST-STYLE TOOTH of B4c (09:47 review row (a)): the review proved by
+# hand (the N7 neighbour run) that with the installed directory ABSENT the
+# no-sources message stands unchanged -- rc 0, and no jichi-docs line -- but
+# committed nothing. The absent branch resolves through docs_dir_for_exe's
+# jc_is_dir gate (main.c:17553) -> NULL -> nsrcs==0. (The "a file, not a
+# directory" edge shares the same gate; this cell covers the absent arm.)
+# Green when added; the teeth witness is the byte-for-byte message assert
+# itself -- an expect of a WRONG message fails, so the assert is live.
+l14out=$(HOME="$tmp/h2" "$FR3J" --config "$tmp/fr3_nodocs.json" \
+    docs list < /dev/null 2>&1); l14rc=$?
+if [ "$l14rc" -eq 0 ] && \
+   printf '%s\n' "$l14out" | grep -qF "$NOSRC_MSG" && \
+   ! printf '%s\n' "$l14out" | grep -q 'jichi-docs'; then
+    t_ok "docs list from an install with NO doc directory prints the no-sources message (B4c, rc=0)"
+else
+    t_fail "docs list from the ABSENT-dir fakeroot did not stand the no-sources message: \
+rc=$l14rc (want 0), the message must be the exact one run_docs prints and the synthetic \
+jichi-docs line must be absent. (The absent directory resolves through docs_dir_for_exe's \
+jc_is_dir gate, main.c:17553, to NULL -> nsrcs==0.) Saw:
+$(printf '%s\n' "$l14out" | head_bytes 300)"
+fi
+
+# --- cell 15 (M1274 T2, board [84]): B5b the search side, FOREIGN-name negative
+# RED-FIRST-STYLE TOOTH of B5b's SEARCH side (09:47 review row (b)): cell 8 pins
+# B5b on the LIST arm (a configured array is authoritative) and cell 7 pins the
+# search arm's positive via the ''-name idiom, but the syn_active guard's
+# ELSE branch -- a FOREIGN name under the default -- had no cell. It must be
+# refused at name resolution: docs_find (main.c:17590) returns NULL for a name
+# that is not ""/jichi-docs when nothing is configured, and the search arm
+# resolves the name via docs_find BEFORE any embed or network work, so no
+# mockmodel is needed -- this refuses offline. The negative the M519 idiom
+# demands: a classifier whose fall-through would be a positive claim (silently
+# routed to the synthetic source) must be shown refusing.
+s15out=$(HOME="$tmp/h2" "$FR2J" --config "$tmp/fr2_nodocs.json" \
+    docs search foreign how do checkpoints work < /dev/null 2>&1); s15rc=$?
+if [ "$s15rc" -eq 1 ] && \
+   printf '%s\n' "$s15out" | grep -q "error: unknown docs source 'foreign'" && \
+   ! printf '%s\n' "$s15out" | grep -q 'TUTORIAL_BEGINNER.md'; then
+    t_ok "docs search with a FOREIGN name under the default is refused (B5b search side, rc=1)"
+else
+    t_fail "docs search 'foreign' under the default did not refuse at name resolution: \
+rc=$s15rc (want 1), stderr must carry \`error: unknown docs source 'foreign'\` and the reply \
+must NOT name TUTORIAL_BEGINNER.md -- a foreign name must NOT be routed to the synthetic \
+source. (docs_find, main.c:17590, resolves before any embed or network work.) Saw:
+$(printf '%s\n' "$s15out" | head_bytes 300)"
+fi
+
+# --- cell 16 (M1274 T3, board [81]): the foreign-name-under-default edge --------
+# The OTHER regime, from the ABSENT-dir fixture (fr3): with nsrcs==0 the
+# no-sources path short-circuits BEFORE the subcommand is parsed (run_docs
+# prints the message and returns 0), so a foreign name never reaches docs_find
+# -- the answer is the no-sources message, NOT \`unknown docs source\`. This
+# distinguishes the two foreign-under-default regimes: present dir ->
+# unknown-source (cell 15), absent dir -> no-sources (this cell). Green when
+# added; the red leg is the teeth probe on the nsrcs==0 early return.
+s16out=$(HOME="$tmp/h2" "$FR3J" --config "$tmp/fr3_nodocs.json" \
+    docs search foreign how do checkpoints work < /dev/null 2>&1); s16rc=$?
+if [ "$s16rc" -eq 0 ] && \
+   printf '%s\n' "$s16out" | grep -qF "$NOSRC_MSG" && \
+   ! printf '%s\n' "$s16out" | grep -q 'unknown docs source'; then
+    t_ok "docs search with a foreign name and NO doc directory prints the no-sources message ([81] edge, rc=0)"
+else
+    t_fail "docs search 'foreign' from the ABSENT-dir fakeroot did not take the no-sources \
+path: rc=$s16rc (want 0), the message must be the exact no-sources one and stderr must NOT \
+carry \`unknown docs source\` (nsrcs==0 short-circuits before the subcommand is parsed). Saw:
+$(printf '%s\n' "$s16out" | head_bytes 300)"
 fi
 
 t_done

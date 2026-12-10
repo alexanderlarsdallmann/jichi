@@ -317,8 +317,8 @@ else
     t_fail "baseline status wrong (injected=$i0 queued_injects=$q0): $(cat "$tmp/st6a")"
 fi
 ctl "$tmp/c6.sock" inject "delivery-state probe text" > "$tmp/inj6" 2>&1
-if grep -q "applied at next model call" "$tmp/inj6"; then
-    t_ok "the inject ack still says applied at next model call"
+if grep -q "queued; it is applied at the next model call, if the run makes one" "$tmp/inj6"; then
+    t_ok "the inject ack says what the server knows: queued, applied if the run makes another model call (F38)"
 else
     t_fail "inject ack changed: $(cat "$tmp/inj6")"
 fi

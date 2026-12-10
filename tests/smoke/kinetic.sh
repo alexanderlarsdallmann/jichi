@@ -16,9 +16,13 @@
 # `[y]es  [n]o` aloud. A prompt that moves something in the physical world is
 # the last place a key list should be unreadable by the person authorising it.
 # (Port of tests/e2e/kinetic.py, M212.)
+# def-415: scenario J is scenario A with the mark misspelt, `"kinetic":"ture"`.
+# The gate must stand: a mark jichi cannot read is read as kinetic. Before the
+# fix the motor ran, under --auto, with no audit line.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 11
+t_plan 12
+KIN=true
 tmp=$(smoke_tmp)
 ws=$(smoke_tmp)
 
@@ -57,7 +61,7 @@ EOF
  "snapshots":false,"repoMap":false,"maxRetries":0,
  "kineticCommands":"$2"$_allow,
  "tools":[{"name":"motor","description":"drive the motor",
-           "kinetic":true,"command":"$motor",
+           "kinetic":$KIN,"command":"$motor",
            "env":{"MARKER":"$MARKER"}}]}
 EOF
     (cd "$ws" && with_deadline 60 "$BIN" --config "$_cap/config.json" \
@@ -128,6 +132,18 @@ if [ ! -e "$MARKER" ] \
     t_ok "F: the chained command was not allowlisted"
 else
     t_fail "F: moved=$([ -e "$MARKER" ] && echo yes || echo no)"
+fi
+
+# J: scenario A, the mark unreadable -> still refused, still audited
+KIN='"ture"'
+run_scenario J ask '' motor '{}'
+KIN=true
+if [ ! -e "$MARKER" ] && grep -q '"decision":"unattended_refused"' "$AUDIT" \
+   2>/dev/null; then
+    t_ok "J: an unreadable kinetic mark keeps the gate (refused, audited)"
+else
+    t_fail "J: \"kinetic\":\"ture\" -- moved=$([ -e "$MARKER" ] && echo yes || echo no), audit: $(cat "$AUDIT" 2>/dev/null | wc -l) line(s).
+ A mark that cannot be read must be read as kinetic (def-415)"
 fi
 
 # --- G-I: the INTERACTIVE ask prompt, in both render modes -----------------

@@ -1,0 +1,17 @@
+# words of the format the prov_anthropic target parses, one per line
+"type"
+"delta"
+"index"
+"content_block"
+"text_delta"
+"input_json_delta"
+"thinking_delta"
+"partial_json"
+"tool_use"
+"stop_reason"
+"usage"
+"error"
+"message"
+null
+{
+}

@@ -53,6 +53,16 @@ int jc_harness_notify(const char *config_path, const char *inbox,
                       const char *sha8, const char *text,
                       const char *attach, struct jc_arena *a);
 
+/* A note FROM THE PUSH (P88): the push's identity check named commits, and
+ * the lead must hear of it. The note in the drive's inbox
+ * (<stamp>-push-<SHA8>.md, "Host push (automatic, <now>): <TEXT>") and the
+ * inject into a live run, by the same machinery as a verdict's. NO digest
+ * line and NO host.notifyCommand: digest.md is the gate's record, and the
+ * push's channel to the operator is the tick's page. The exit classes are
+ * jc_harness_notify's. */
+int jc_harness_notify_push(const char *config_path, const char *sha8,
+                           const char *text, struct jc_arena *a);
+
 #ifdef __cplusplus
 }
 #endif

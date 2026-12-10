@@ -722,7 +722,7 @@ taken, 3 changed shape or were partly fixed, and 17 still stand.
 - **M917, the overflow flag's lifetime.** A context-window refusal used to stay flagged for the rest
   of the process; now each loop clears it on entry. It is the right question, asked in one direction
   (see N4 for the other).
-- **M909, an error inside a stream.** A server that answers HTTP 200 and then reports an error inside
+- **M914, an error inside a stream.** A server that answers HTTP 200 and then reports an error inside
   the stream now fails the call, exactly as an HTTP error would.
 - **M937, the "give your answer" nudge.** A delegate whose reply contains only reasoning and no answer
   is asked once more. *Implication:* it is a new place where the loop continues a delegate, so it

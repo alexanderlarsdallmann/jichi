@@ -1,0 +1,20 @@
+# words of the format the prov_openai target parses, one per line
+"choices"
+"delta"
+"content"
+"tool_calls"
+"index"
+"id"
+"function"
+"name"
+"arguments"
+"finish_reason"
+"usage"
+"error"
+"reasoning_content"
+null
+[DONE]
+{
+}
+[
+]

@@ -10,6 +10,22 @@ pinned the whole way. Graded floors:
 step-one record) and [C_STANDARDS.md](C_STANDARDS.md) (the same
 costs-named discipline pointed backward instead of forward).*
 
+## Which zig
+
+Zig has not reached 1.0, and its releases change the language and the toolchain. A task that passes with one version
+can fail with the next in a way that looks like your mistake. So:
+
+- **Use a released version, and know which one.** `zig version` prints it. A nightly build, or a package that follows
+  one (the snap's `edge` channel refreshes itself daily), changes under you without asking.
+- **What was tested:** on 2026-12-02, on Linux x86-64, the graders of assignments 25 and 26, and of the Zig systems
+  course (55 to 58), reject the starting state and accept the reference solution with **zig 0.17.1** and with
+  **zig 0.16.0**. A **0.18.0 development build** (0.18.0-dev.1374) could not build assignment 25's reference
+  solution. Assignment 19 was not part of this measurement.
+- **If a task fails and you think your code is right,** run `zig version` first, and name the version when you ask
+  for help.
+
+How this was found, and what it cost: [`ANECDOTES.md`](ANECDOTES.md) entry 132.
+
 ## Why this arc, and not a rewrite
 
 The graveyard of migrations is full of big-bang rewrites; the survivors

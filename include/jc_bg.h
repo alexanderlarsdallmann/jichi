@@ -33,6 +33,8 @@ extern "C" {
 #endif
 #include "jc_platform.h"
 #include "jc_str.h"
+#include <stdio.h>
+#include <time.h>
 
 #define JC_BG_MAX 8              /* concurrent background processes        */
 #define JC_BG_BUF_MAX (256*1024) /* captured output cap per process (bytes)*/
@@ -87,6 +89,13 @@ struct jc_bg_proc {
     jc_size        read_off;  /* bytes already returned by read_background */
     int            overflowed;/* output hit the cap and was truncated      */
     char           cmd[256];  /* the command, for status display           */
+    time_t         start_epoch; /* M1259 (SV:0248 C5): time(NULL) at start or
+                                    adopt; 0 = unknown -- the clock's -1
+                                    failure is mapped to 0 at the set sites
+                                    (M1259-b), so the guard below sees only
+                                    real epochs and 0. jc_bg_mgr_free prints
+                                    the elapsed field from it; 0 renders as
+                                    '-' (B8). */
     char           tail[JC_BG_TAIL_MAX]; /* def-326: last N bytes   */
     jc_size        tail_len;  /* bytes currently held in the tail ring     */
     int            tail_done; /* the tail has been delivered to a reader   */
@@ -102,8 +111,17 @@ struct jc_bg_mgr {
 
 void jc_bg_mgr_init(struct jc_bg_mgr *m);
 
-/* SIGTERM -> SIGKILL -> reap every live child, close fds, free buffers. */
-void jc_bg_mgr_free(struct jc_bg_mgr *m);
+/* SIGTERM -> SIGKILL -> reap every live child, close fds, free buffers.
+ * M1259 (SV:0248 C5): for every entry this call ENDS (a killed or reaped
+ * started job, and an EXITED/KILLED entry whose spool the session leaves
+ * behind) it prints ONE line to `out`:
+ *     [bg] ended id=<n> state=<KILLED|EXITED|...> rc=<code|-> elapsed=<s>s|-> cmd=<first 80 bytes>
+ * -- the record the next session's handoff reads (the run's stderr). ADOPTED
+ * entries still RUNNING keep the M1192 B1 skip semantics and print NO line:
+ * the job outlives the command by design. `out` NULL = silent (the unit-test
+ * shape); elapsed is '-' when start_epoch is 0 (unknown). The lines are a
+ * record, never a failure: the run still ends rc 0. */
+void jc_bg_mgr_free(struct jc_bg_mgr *m, FILE *out);
 
 /* Start `command` (via /bin/sh -c) detached in its own process group. On
  * success returns the new id (>0) and the slot is RUNNING; returns 0 when the

@@ -6,7 +6,7 @@
 # emits referenceRoots. (Port of tests/e2e/setup.py, M210.)
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 16
+t_plan 18
 smoke_home
 tmp=$(smoke_tmp)
 JQ="$SMOKE_TOOLS/jsonq"
@@ -28,7 +28,7 @@ fi
 # flag-mode run: config + assets + script + guidance
 ws=$(smoke_tmp)
 (cd "$ws" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out" 2>&1); rc=$?
 cfgp="$ws/local/config.json"
 if [ $rc -eq 0 ] && [ -f "$cfgp" ] && "$JQ" -q '.' "$cfgp"; then
@@ -71,7 +71,7 @@ sed -e 's/^{/{"myCustomKey":123,/' \
     -e 's/"references": true/"references": false/' "$cfgp" > "$cfgp.new" \
     && mv "$cfgp.new" "$cfgp"
 (cd "$ws" && with_deadline 30 "$BIN" setup --preset technical-writer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out2" 2>&1)
 if grep -q "merged" "$tmp/out2" \
    && [ "$("$JQ" '.myCustomKey' "$cfgp")" = "123" ] \
@@ -92,7 +92,7 @@ mkdir -p "$ws2/src"
 : > "$ws2/src/app.py"
 : > "$ws2/main.py"
 (cd "$ws2" && with_deadline 30 "$BIN" setup --preset developer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out3" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -q "python-cli" "$tmp/out3"; then
     t_ok "language auto-detection picked python-cli (M52)"
@@ -111,7 +111,7 @@ fi
 # because that is when $0 costs look like data).
 ws4=$(smoke_tmp)
 (cd "$ws4" && with_deadline 30 "$BIN" setup --preset tester \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --config-target local < /dev/null > "$tmp/out5" 2>&1); rc=$?
 if [ $rc -eq 0 ] && [ "$("$JQ" '.logging.level' "$ws4/local/config.json")" = "metrics" ]; then
     t_ok "tester preset: config carries logging=metrics (M357)"
@@ -132,7 +132,7 @@ fi
 # M183: the rewrite journey emits referenceRoots + the port-auditor
 ws3=$(smoke_tmp)
 (cd "$ws3" && with_deadline 30 "$BIN" setup --preset rewrite \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env OPENAI_API_KEY \
     --reference-root /tmp/old-tree --config-target local \
     < /dev/null > "$tmp/out4" 2>&1); rc=$?
 if [ $rc -eq 0 ] && grep -q '"referenceRoots"' "$ws3/local/config.json" \
@@ -164,13 +164,17 @@ else
 fi
 
 ws5=$(smoke_tmp)
+# 2026-11-28: there is no provider default any more -- jichi names no company's
+# address. Until then this cell held "omitting --api-base leaves the provider
+# default (no apiBase key)", and the configuration it wrote went to the named
+# vendor's own host. The flag form now stops and names the flag.
 (cd "$ws5" && with_deadline 30 "$BIN" setup --preset developer \
-    --provider openai --model gpt-4o --key-env OPENAI_API_KEY \
+    --provider openai --model some-model --key-env JICHI_API_KEY \
     --config-target local < /dev/null > "$tmp/out7" 2>&1); rc=$?
-if [ $rc -eq 0 ] && ! grep -q 'apiBase' "$ws5/local/config.json"; then
-    t_ok "omitting --api-base leaves the provider default (no apiBase key)"
+if [ $rc -eq 2 ] && grep -q -e '--api-base' "$tmp/out7" && [ ! -f "$ws5/local/config.json" ]; then
+    t_ok "omitting --api-base is refused: the flag is named and no configuration is written"
 else
-    t_fail "without --api-base the config still names an endpoint -- rc=$rc"
+    t_fail "without --api-base: rc=$rc, config written=$([ -f "$ws5/local/config.json" ] && echo yes || echo no): $(head_bytes 160 < "$tmp/out7" | tr '\n' ' ')"
 fi
 
 # The printed non-TTY guidance must NAME the flag. The defect was not only the
@@ -182,6 +186,39 @@ if grep -q -- '--api-base' "$tmp/out8" 2>/dev/null || \
     t_ok "the non-TTY guidance names --api-base"
 else
     t_fail "setup's not-a-TTY message still omits --api-base, so a script copying it lands on the cloud"
+fi
+
+# --- F43 (2026-11-28, decided 2026-12-02): the wizard's own next step ---------
+# "Next steps" ended with `jichi --config local/config.json doctor`. A file
+# given with --config is read ALONE: the global file is not merged in. So a
+# user whose models are in ~/.jichi followed the wizard's last line and
+# checked a configuration that plain `jichi` in that directory does not use.
+# P102 changed the start script for the same reason and left this line. For a
+# config where jichi finds it by itself the step is now `jichi doctor`.
+ws6=$(smoke_tmp)
+(cd "$ws6" && with_deadline 30 "$BIN" setup --preset generic \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model some-model \
+    < /dev/null > "$tmp/out9" 2>&1); rc=$?
+next=$(sed -n '/^Done\. Next steps:/,$p' "$tmp/out9")
+if [ $rc -eq 0 ] && [ -n "$next" ] && printf '%s\n' "$next" | grep -q '^  jichi doctor ' \
+   && ! printf '%s\n' "$next" | grep -q -e '--config'; then
+    t_ok "for a config in the project the wizard's next step is plain \`jichi doctor\`"
+else
+    t_fail "setup rc=$rc; the next steps read: [$(printf '%s' "$next" | tr '\n' '|' | head_bytes 240)] (want a line '  jichi doctor ...' and no --config: that flag reads one file alone)"
+fi
+
+# The control: a config at a path jichi does not find by itself still gets the
+# flag, or the user would check nothing of what was just written.
+ws7=$(smoke_tmp)
+(cd "$ws7" && with_deadline 30 "$BIN" setup --preset generic \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model some-model \
+    --config-target "$ws7/elsewhere.json" < /dev/null > "$tmp/out10" 2>&1); rc=$?
+next=$(sed -n '/^Done\. Next steps:/,$p' "$tmp/out10")
+if [ $rc -eq 0 ] && [ -f "$ws7/elsewhere.json" ] \
+   && printf '%s\n' "$next" | grep -q -e "--config $ws7/elsewhere.json doctor"; then
+    t_ok "CONTROL: for a config at a custom path the next step still names it with --config"
+else
+    t_fail "setup to a custom path rc=$rc, file written=$([ -f "$ws7/elsewhere.json" ] && echo yes || echo no); the next steps read: [$(printf '%s' "$next" | tr '\n' '|' | head_bytes 240)]"
 fi
 
 t_done

@@ -29,7 +29,7 @@ KEY='sk-live-SMOKESECRET123'
 
 # --- 1-4: setup refuses a key-shaped --key-env ------------------------------
 (cd "$ws" && with_deadline 60 "$BIN" setup --non-interactive --preset generic \
-    --provider openai --model gpt-4o --key-env "$KEY" < /dev/null \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env "$KEY" < /dev/null \
     > "$tmp/s.out" 2> "$tmp/s.err")
 rc=$?
 
@@ -62,7 +62,7 @@ fi
 # --- 5: a real variable name is still accepted ------------------------------
 ws2=$(smoke_tmp)
 (cd "$ws2" && with_deadline 60 "$BIN" setup --non-interactive --preset generic \
-    --provider openai --model gpt-4o --key-env JICHI_API_KEY < /dev/null \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env JICHI_API_KEY < /dev/null \
     > "$tmp/ok.out" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] && [ -f "$ws2/local/config.json" ] &&
@@ -116,7 +116,7 @@ fi
 # with silence is the M458 failure.
 ws6=$(smoke_tmp)
 (cd "$ws6" && with_deadline 60 "$BIN" setup --non-interactive --preset generic \
-    --provider openai --model jlu/qwen3.8-27b --key-env JICHI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model jlu/qwen3.8-27b --key-env JICHI_API_KEY \
     --context-length 196608 < /dev/null > "$tmp/cl.out" 2>&1)
 rc=$?
 if [ "$rc" -eq 0 ] &&
@@ -130,7 +130,7 @@ fi
 # because a guessed number is indistinguishable from a measured one later.
 ws7=$(smoke_tmp)
 (cd "$ws7" && with_deadline 60 "$BIN" setup --non-interactive --preset generic \
-    --provider openai --model gpt-4o --key-env JICHI_API_KEY \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env JICHI_API_KEY \
     < /dev/null > /dev/null 2>&1)
 if ! grep -q 'contextLength' "$ws7/local/config.json"; then
     t_ok "no --context-length means no contextLength key (nothing is guessed)"
@@ -141,7 +141,7 @@ fi
 # A malformed value is a usage error, not a silent zero.
 ws8=$(smoke_tmp)
 (cd "$ws8" && with_deadline 60 "$BIN" setup --non-interactive --preset generic \
-    --provider openai --model m --context-length 12ab < /dev/null \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model m --context-length 12ab < /dev/null \
     > /dev/null 2> "$tmp/cl2.err")
 rc=$?
 if [ "$rc" -eq 2 ] && grep -q 'positive token count' "$tmp/cl2.err"; then

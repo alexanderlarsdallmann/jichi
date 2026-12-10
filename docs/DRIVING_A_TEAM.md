@@ -13,7 +13,7 @@ board](BOARD.md) and [`jichi control`](CONTROL.md) are. You do not need to have 
 *The evidence is one drive: 248 runs, 62.8 hours of work, from Friday 2026-09-25 18:01 to
 Monday 2026-09-28 10:00.*
 - *The team worked on **zigodot**, a reimplementation of the Godot engine in Zig, in a private
-  repository.*
+  repository. Its code is not part of jichi and is not published with it.*
 - *The goal: Godot's own 2D pong demo, playable in an X11 window.*
 - *It ran unattended in a container, on free local models, and a supervising agent checked on
   it every five minutes.*

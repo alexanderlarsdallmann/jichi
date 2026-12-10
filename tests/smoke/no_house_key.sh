@@ -170,16 +170,24 @@ else
 fi
 
 # ---- 9-12. doctor ----------------------------------------------------------------
+# 2026-11-28: this case named no "apiBase", and jichi supplied the vendor's own
+# host -- so `doctor`, which this driver's helper calls "offline", made a
+# connection to that host on every run of the tier (measured by the drive's
+# supervisor with a connect() logger), and check 9 expected doctor to NAME the
+# host. jichi supplies no address now: the entry has none, takes no key by
+# convention, and doctor fails it with the line to add.
 doctor_case vendor '{"lowResource":false,"models":[{"name":"m","provider":"openai","model":"some-model"}]}'
 doctor_case dnoprov '{"lowResource":false,"models":[{"name":"m","model":"some-model","apiBase":"http://127.0.0.1:9/v1"}]}'
 doctor_case laundered '{"lowResource":false,"models":[{"name":"m","provider":"openai","model":"some-model","apiBase":"http://127.0.0.1:9/v1","apiKeyEnv":"OPENAI_API_KEY"}]}'
 
-if grep 'OPENAI_API_KEY' "$tmp/vendor/out" |
-   grep -q 'sent only to https://api\.openai\.com'; then
-    t_ok "doctor names the key's variable and the one host it goes to"
+if grep -q 'states no "apiBase"' "$tmp/vendor/out" \
+   && grep 'OPENAI_API_KEY' "$tmp/vendor/out" | grep -q 'is set but not sent' \
+   && ! grep -q 'API key present' "$tmp/vendor/out"; then
+    t_ok "an entry with no address and no named key gets neither: doctor names the apiBase to add, and says the variable is not sent"
 else
-    t_fail "doctor did not say where the key comes from and where it is sent: \
-$(grep -i 'key' "$tmp/vendor/out" | head_bytes 240 | tr '\n' ' ')"
+    t_fail "doctor on an entry without apiBase and without apiKeyEnv: \
+$(grep -i -E 'key|apiBase' "$tmp/vendor/out" | head_bytes 300 | tr '\n' ' ') \
+(want: states no \"apiBase\"; \$OPENAI_API_KEY is set but not sent; no 'API key present')"
 fi
 leak=""
 for d in vendor dnoprov laundered; do
@@ -200,7 +208,11 @@ else
     t_fail "doctor did not fail a missing provider (rc=$(cat "$tmp/dnoprov/rc")): \
 $(grep -i 'provider' "$tmp/dnoprov/out" | head_bytes 240 | tr '\n' ' ')"
 fi
-if grep 'OPENAI_API_KEY' "$tmp/laundered/out" | grep -q 'not api\.openai\.com'; then
+# The warning's heading and the variable, not the host it names: a driver of
+# this tier names no vendor's host (2026-11-28). tests/test_config.c holds the
+# host table the warning is decided by.
+if grep -q "a vendor's key variable goes to another host" "$tmp/laundered/out" \
+   && grep 'OPENAI_API_KEY' "$tmp/laundered/out" | grep -q 'apiKeyEnv sends'; then
     t_ok "doctor warns when a vendor's variable is sent to another host"
 else
     t_fail "doctor was silent about OPENAI_API_KEY going to 127.0.0.1: \

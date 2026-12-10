@@ -53,12 +53,12 @@ void test_gateref(void)
     tc_eq(fu, "");
     tc_eq(au, "");
 
-    /* R4's commit: src/ (a non tests/|docs/internal/ file) -- NOT
-     * red-first, even when a driver is present too. */
+    /* R4's commit: src/ (a non tests/|docs/internal/ file) with a driver
+     * -- IS red-first (qual != 0) under the WERROR fix. */
     JC_CHECK(jc_gateref_select("src/x.c\ntests/smoke/gd.sh\n", drv,
                                sizeof drv, fu, sizeof fu, au, sizeof au,
                                &is_ref) == 0);
-    JC_CHECK(is_ref == 0);
+    JC_CHECK(is_ref == 1);
     tc_eq(drv, "gd");
 
     /* R5's commit: the lib-glob exclusion (tests/smoke/lib/common.sh) --
@@ -237,11 +237,77 @@ void test_gateref(void)
     tc_eq(buf, "abcd1234 GREEN unit suite (1 checks, 0 failures; changed: "
                "tests/test_g.c tests/test_h.c ) -- two units\n");
 
-    JC_CHECK(jc_gateref_summary_line(2, 1, 1, 0, buf, sizeof buf) >= 0);
-    tc_eq(buf, "redfirst: 2 red-first commit(s), 1 red, 1 green, 0 skip\n");
+    /* --- the CLAIM function (M1214, C1, the full unit table) --- */
 
-    JC_CHECK(jc_gateref_summary_line(0, 0, 0, 0, buf, sizeof buf) >= 0);
-    tc_eq(buf, "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip\n");
+    /* The six positives (p1-p5) */
+    JC_CHECK(jc_gateref_claim("(RED)") == 1);
+    JC_CHECK(jc_gateref_claim("RED FIRST") == 1);
+    JC_CHECK(jc_gateref_claim("fix (red first): driver") == 1);
+    JC_CHECK(jc_gateref_claim("M1154 T1 (H9b, RED FIRST): the gate verb") == 1);
+    JC_CHECK(jc_gateref_claim("the RED gdprose driver") == 1);
+    JC_CHECK(jc_gateref_claim("M1199 ...: red first -- per-verb --help driver + the") == 1);
+
+    /* The four rejects */
+    JC_CHECK(jc_gateref_claim("gate-RED add") == 0);
+    JC_CHECK(jc_gateref_claim("RED lines add") == 0);
+    JC_CHECK(jc_gateref_claim("RED half add") == 0);
+    JC_CHECK(jc_gateref_claim("RED only once add") == 0);
+
+    /* M1214-s3: the three over-claim divergences (must be 0 on the buggy port) */
+    /* A: pattern 5 - case-insensitive RED and terminals (reference requires UPPERCASE RED + lowercase terminals) */
+    JC_CHECK(jc_gateref_claim("the red gdprose driver") == 0);  /* lowercase red, was 1 */
+    JC_CHECK(jc_gateref_claim("fix the Red cell") == 0);  /* mixed case RED, was 1 */
+    /* B: pattern 4 - one dash terminator (reference requires two dashes for " --") */
+    JC_CHECK(jc_gateref_claim("red first - driver") == 0);  /* one dash, was 1 */
+    /* C: pattern 3 - case-insensitive RED: (reference requires uppercase RED:) */
+    JC_CHECK(jc_gateref_claim("red: the driver") == 0);  /* lowercase colon, was 1 */
+
+    /* The five positives (must stay 1) */
+    JC_CHECK(jc_gateref_claim("the RED gdprose driver") == 1);
+    JC_CHECK(jc_gateref_claim("add driver gdnr (RED)") == 1);
+    JC_CHECK(jc_gateref_claim("RED FIRST") == 1);
+    JC_CHECK(jc_gateref_claim("fix red first -- the driver") == 1);
+    JC_CHECK(jc_gateref_claim("RED: the page driver") == 1);
+
+    /* M1214-s4 (s4-C1): pattern 5's zero-middle-word form -- the terminal word
+     * immediately after "RED " is a CLAIM in the reference ({0,2} middle
+     * words). RED on the current port (it requires 1-2 middle words and
+     * returns 0 for all twelve). */
+    JC_CHECK(jc_gateref_claim("the RED driver") == 1);
+    JC_CHECK(jc_gateref_claim("RED driver") == 1);
+    JC_CHECK(jc_gateref_claim("the RED cell") == 1);
+    JC_CHECK(jc_gateref_claim("RED cells.") == 1);
+    JC_CHECK(jc_gateref_claim("RED test add") == 1);
+    JC_CHECK(jc_gateref_claim("RED tests now") == 1);
+    JC_CHECK(jc_gateref_claim("RED driver gdx") == 1);
+    JC_CHECK(jc_gateref_claim("add the RED tests") == 1);
+    JC_CHECK(jc_gateref_claim("x RED driver") == 1);
+    JC_CHECK(jc_gateref_claim("the RED cells") == 1);
+    JC_CHECK(jc_gateref_claim("the RED tests-2 add") == 1);
+    JC_CHECK(jc_gateref_claim("the RED test now") == 1);
+
+    /* M1214-s4 (s4-C2): the pinning NEGATIVES -- the reference's five
+     * patterns reject each (the port must stay 0; s3's cases included). */
+    JC_CHECK(jc_gateref_claim("the red driver") == 0);
+    JC_CHECK(jc_gateref_claim("the Red driver") == 0);
+    JC_CHECK(jc_gateref_claim("gate-RED add") == 0);
+    JC_CHECK(jc_gateref_claim("RED lines add") == 0);
+    JC_CHECK(jc_gateref_claim("RED half add") == 0);
+    JC_CHECK(jc_gateref_claim("RED only once add") == 0);
+    JC_CHECK(jc_gateref_claim("red: the driver") == 0);
+    JC_CHECK(jc_gateref_claim("fix the Red cell") == 0);
+
+    /* M1214-s4 (s4-C2): the one/two-middle-word POSITIVES that must STAY
+     * claimed (the {0,2} upper end and its inside). */
+    JC_CHECK(jc_gateref_claim("the RED gdprose driver") == 1);
+    JC_CHECK(jc_gateref_claim("the RED stretch page driver") == 1);
+
+    /* New signature: n, nr, ng, ns, ni, nd, dlist, nn, nlist */
+    JC_CHECK(jc_gateref_summary_line(2, 1, 1, 0, 0, 0, "", 0, "", buf, sizeof buf) >= 0);
+    tc_eq(buf, "redfirst: 2 red-first commit(s), 1 red, 1 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)\n");
+
+    JC_CHECK(jc_gateref_summary_line(0, 0, 0, 0, 0, 0, "", 0, "", buf, sizeof buf) >= 0);
+    tc_eq(buf, "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)\n");
 
     JC_CHECK(jc_gateref_records_line("/tmp/r/records", buf, sizeof buf) >= 0);
     tc_eq(buf, "records: /tmp/r/records\n");

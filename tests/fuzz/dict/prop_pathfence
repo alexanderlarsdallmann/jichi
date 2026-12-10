@@ -1,0 +1,9 @@
+# words of the format the prop_pathfence target parses, one per line
+../
+./
+//
+/
+..
+esc
+sub
+f

@@ -27,17 +27,17 @@
 # The one first-party exception is the self-contained JSON
 # printer, which must stay jc_snprintf-free to remain swappable as a pair
 # (CLAUDE.md M171); its four calls write fixed short formats into
-# adequately-sized fixed buffers (tmp[8] for a 7-char \uXXXX, tmp[64] for the
-# number renderings, M1076) and are allowlisted by exact line with that
+# adequately-sized fixed buffers (tmp[8] for a 7-char \uXXXX, tmp[320] for the
+# number renderings, M1076; check 4 says why 320) and are allowlisted by exact line with that
 # reason.
 #
-# Checks (t_plan 3): 1 the file-count floor; 2 no raw string call outside
+# Checks (t_plan 4; 4 is at the end of this file): 1 the file-count floor; 2 no raw string call outside
 # the allowlist; 3 allowlist completeness -- every allowlist entry matches a
 # live site this run, so a moved or removed site turns the driver red (the
 # raw-match count floor of 75 is asserted here, not as a separate check).
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 3
+t_plan 4
 tmp=$(smoke_tmp)
 
 tab=$(printf '\t')
@@ -210,5 +210,39 @@ else
     t_fail "allowlist completeness ($raw_n raw matches -- floor 75; $allow_n allowlist entries, $(grep -c . "$tmp/stale") stale):"
     sed 's/^/# stale: /' "$tmp/stale" | head -20
 fi
+
+# --- 4: the number printer's buffer holds the longest thing %.0f can print ----
+# The three allowlisted calls in pb_put_number write into one buffer. For the
+# values the code sends to each format the output is short: at most 17
+# characters from %.0f (a whole number below 2^53), at most 24 from %.17g.
+# That is true of the value the code CHECKED. It was not true of the value
+# sprintf RECEIVED on one platform: zig cc 0.17.1 for big-endian ARM,
+# hard-float, with no -O, passes the first variadic double with its two words
+# swapped. The check saw 1795885382 (the time of day, in a test) and sprintf
+# saw about 3.9e84 and printed 85 digits into 64 bytes; the stack check
+# stopped the unit suite with an illegal instruction, in 34,391 of the 86,400
+# seconds of that day (measured on two hosts, 2026-11-28).
+# The code is correct C and the fault is the compiler's. But an unbounded call
+# is allowed here on the strength of its buffer, so the buffer is sized for
+# what the call can print for ANY double: %.0f of DBL_MAX is 309 digits, with
+# a sign and the terminator 311. Then a wrong value gives a wrong answer and a
+# failed check, not an overrun. (The operator's decision of 2026-12-02;
+# rejected: leaving it, and a bounded call in a file that must stay
+# jc_snprintf-free.)
+# (The pattern names the declaration by its words and takes the digits of that
+# line; it avoids a bracket expression after an escaped bracket, which
+# smoke_lint reads as the bash test operator.)
+bufsz=$(awk '/^static void pb_put_number/ { f = 1 }
+             f && /^    char tmp[^a-z_]/ { s = $0; gsub(/[^0-9]/, "", s); print s; exit }
+             f && /^}/ { exit }' "$SMOKE_ROOT/src/json/cJSON.c")
+case "$bufsz" in
+    ''|*[!0-9]*) t_fail "cannot read the size of pb_put_number's buffer from src/json/cJSON.c (got [$bufsz]) -- the declaration changed shape and this check reads nothing" ;;
+    *)
+        if [ "$bufsz" -ge 311 ]; then
+            t_ok "pb_put_number's buffer is $bufsz bytes: no double can overrun it through %.0f (311 needed)"
+        else
+            t_fail "pb_put_number's buffer is $bufsz bytes, and %.0f of a double can print 311 with its terminator: a value that differs from the one the code checked overruns the stack (seen on big-endian ARM at no -O, 2026-11-28)"
+        fi ;;
+esac
 
 t_done

@@ -10,7 +10,7 @@
  * drive's names (the jhp- prefix, this drive's config), a GENERATED marker
  * (do not edit by hand -- regenerate), and a service `ExecStart` that names
  * the WATCH COMMAND (`<argv0> watch gate --config <cfg>` -- the harness's own
- * path, readlink /proc/self/exe), not a script path. The transient unit the
+ * path, jc_self_exe), not a script path. The transient unit the
  * watcher STARTS (`jhp-gate-<sha8>`) is not a generated file: the reference
  * `systemd-run`s it per commit, and the port does the same (behaviour 13).
  *
@@ -33,9 +33,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
-#include <unistd.h>   /* readlink */
+#include <unistd.h>   /* getcwd */
 
 #include "jc_platform.h"  /* jc_status, jc_write_file */
+#include "jc_path.h"      /* jc_self_exe: the harness's own path */
 #include "jc_snprintf.h"  /* jc_snprintf, never sprintf */
 #include "jc_mem.h"       /* struct jc_arena */
 
@@ -141,19 +142,16 @@ watchunits_abs_config(const char *path, char *out, size_t cap)
     return 1;
 }
 
-/* The harness's own executable path for the unit's ExecStart (readlink
- * /proc/self/exe, the M1053 idiom; this file carries its own copy, one
+/* The harness's own executable path for the unit's ExecStart (jc_self_exe,
+ * the M1053 idiom; this file carries its own copy, one
  * owner per file). Returns 1 on success. */
 static int
 watchunits_self_path(char *out, size_t cap)
 {
     char buf[PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -306,7 +304,7 @@ jc_hp_watchunits_run(const char *config_path, const char *out_dir,
     }
     if (!watchunits_self_path(harness, sizeof harness)) {
         watchunits_refuse_line("could not resolve the harness's own path "
-            "(readlink /proc/self/exe failed); the unit's ExecStart cannot "
+            "(jc_self_exe failed); the unit's ExecStart cannot "
             "name the watch command; refused");
         return 1;
     }

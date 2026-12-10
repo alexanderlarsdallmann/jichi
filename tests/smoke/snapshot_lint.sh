@@ -50,7 +50,7 @@ if ! git -C "$SMOKE_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     t_skip "not a git repository -- the snapshot's manifest is the index"
 fi
 
-t_plan 18
+t_plan 19
 
 if [ ! -f "$SNAP_SH" ]; then
     t_fail "scripts/make-snapshot.sh is missing -- the snapshot has no producer"
@@ -518,7 +518,7 @@ root_allowed() {
         LICENSE|NOTICE|COPYING|AUTHORS|CREDITS) return 0 ;;   # the licence lands here
         CREDITS.md) return 0 ;;   # M497: markdown, so it renders on a forge
         README.md|CHANGELOG.md|CONTRIBUTING.md|SECURITY.md) return 0 ;;
-        CODE_OF_CONDUCT.md|CLAUDE.md|TUTORIAL.md) return 0 ;;
+        AGENTS.md|CODE_OF_CONDUCT.md|CLAUDE.md|TUTORIAL.md) return 0 ;;
         Makefile) return 0 ;;
         REPORT.md) return 0 ;;   # M1005: this report documenting the work
         *) return 1 ;;
@@ -722,6 +722,40 @@ else
             t_fail "the D-G2 snapshot rule is broken (the tree carries the six pages and the Makefile's G2_PAGES names exactly those six, nothing else):$_g2_diff"
         fi
     fi
+fi
+
+# --- 19: the awk guard's one-line-reflow arm (a83ca683) ----------------------
+# Cell 18 exercises the TRUE branch of g2_pages_list's continuation guard on the
+# real two-line Makefile (G2_PAGES ends in a backslash, the next line is read).
+# a83ca683 (2026-11-18) made the continuation read CONDITIONAL on the line
+# ending in a backslash (`if (/\\$/)`), so a one-line reflowed G2_PAGES --
+# `G2_PAGES = A B C D E F` with no backslash -- must be read as EXACTLY one
+# line and must NOT swallow the next make line. That FALSE branch has no
+# fixture: a guard change that drops the `\\$` test (always getline) would pass
+# every existing cell while reading a second line here. This cell is the tooth.
+#
+# The fixture is MINIMAL by design -- two lines, not a Makefile copy: the
+# helper reads only the G2_PAGES line and, when unguarded, the one after it.
+# Line 2 is the swallow-canary: if the guard is gone its name and $(...) tokens
+# leak into the list, and the both-directions comm below names them.
+_g2_re="$TMP/g2reflow.mk"
+printf '%s\n' \
+    'G2_PAGES = TUTORIAL_BEGINNER SETUP_WIZARD CONFIG_TUTORIAL AGENTS_GUIDE VOCABULARY CURRICULUM' \
+    'DOCSDIR   = $(DESTDIR)$(PREFIX)/share/doc/jichi' > "$_g2_re"
+# The SAME g2_pages_list helper as cell 18, verbatim -- a divergent copy would
+# test the copy, not the pin.
+_g2_re_got="$(g2_pages_list "$_g2_re")"
+for _g2_p in $_g2_re_got; do printf '%s\n' "$_g2_p"; done | sort -u > "$TMP/g2.reflowgot"
+for _g2_p in $_g2_want; do printf '%s\n' "$_g2_p"; done | sort -u > "$TMP/g2.g2want2"
+_g2_re_extra=$(comm -13 "$TMP/g2.g2want2" "$TMP/g2.reflowgot" | tr '\n' ' ')
+_g2_re_miss=$(comm -23 "$TMP/g2.g2want2" "$TMP/g2.reflowgot" | tr '\n' ' ')
+if [ -z "$_g2_re_extra" ] && [ -z "$_g2_re_miss" ]; then
+    t_ok "a one-line (reflowed) G2_PAGES is read as exactly one line -- the next make line does not leak in (a83ca683 guard, no-backslash branch)"
+else
+    t_fail "the one-line-reflow G2_PAGES fixture did not read as exactly one line: the name set \\
+must equal the six pages EXACTLY (cell-18's both-directions comm). Extra (swallowed): $_g2_re_extra Missing: $_g2_re_miss. \\
+A guard change that drops the trailing-backslash test always reads a second line; the DOCSDIR \\
+canary must not leak. (Read: '$(printf '%s' "$_g2_re_got" | head_bytes 200)')"
 fi
 
 t_done

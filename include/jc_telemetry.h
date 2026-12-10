@@ -343,6 +343,12 @@ struct jc_telemetry_summary {
     long args_truncated;      /* the model's arguments hit the output cap     */
     long history_checks;      /* the history wire contract was violated (M364)*/
     long constraints;         /* a constraint was inferred/adopted            */
+    long inject_unapplied_runs;  /* F38: runs that ended with operator notes
+                                  * no model request carried                */
+    long inject_unapplied_notes; /* F38: those notes, in total              */
+    long fence_unreadable;    /* def-415: a fence key held a value jichi could
+                               * not read, and was read as the fenced side    */
+    char fence_unreadable_keys[96]; /* the keys, each once, comma-separated   */
     long constraint_exempts;
 
     /* M585: tool calls that arrived with NO NAME. Not a wrong guess -- a

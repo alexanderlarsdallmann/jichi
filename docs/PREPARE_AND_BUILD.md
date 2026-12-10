@@ -332,7 +332,6 @@ telling you the truth about a fresh machine:
 ```
 No model is configured, so jichi cannot call one yet.
   jichi setup              guided setup -- it asks which provider and model YOU want
-  jichi setup --import <f> import a config you already have
   jichi doctor             what is missing, line by line
 Any OpenAI-compatible endpoint works, including a server on your own machine
 (LM Studio, llama.cpp, Ollama) and an institutional gateway. jichi picks no

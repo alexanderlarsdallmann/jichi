@@ -41,6 +41,10 @@ Mark a tool `kinetic: true` (or a whole MCP server). Then, mirroring the
 privileged-command gate, **every kinetic action is governed by a posture that a
 blanket auto-approve cannot override**:
 
+A mark jichi cannot read as true or false (`"kinetic": "ture"`) is read as
+`true`, and a warning at load time names the tool or server. The gate is not
+something a typing mistake should remove.
+
 | `kineticCommands` | behavior |
 |---|---|
 | `ask` (default) | interactive → a fresh KINETIC prompt (never satisfied by "always"); **unattended → refused** |

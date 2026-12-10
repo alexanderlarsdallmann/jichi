@@ -41,7 +41,9 @@
 #include "jc_harness_push.h"
 
 #include "jc_harness_config.h"
+#include "jc_hp_gateledger.h"   /* the identity check judges with the ledger's rule (P88) */
 #include "jc_snprintf.h"
+#include "jc_path.h"   /* jc_self_exe: the harness's own path */
 #include "jc_str.h"
 #include "jc_vec.h"
 #include "jc_proc.h"
@@ -54,7 +56,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>   /* getuid, readlink */
+#include <unistd.h>   /* getuid */
 #include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>       /* the tick's `date '+%F %T %z'` timestamp (B2) */
@@ -453,18 +455,15 @@ make_empty_env_files(const char *base, struct jc_arena *a,
  * The git children, the scan, and the pipeline.
  * ------------------------------------------------------------------------- */
 
-/* The harness's own executable path (readlink /proc/self/exe, the M1053
+/* The harness's own executable path (jc_self_exe, the M1053
  * idiom). Returns 1 on success, 0 on failure. */
 static int
 self_exe(char *out, size_t cap)
 {
     char buf[PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -547,6 +546,30 @@ git_m2(struct jc_sb *out, const char *mirror, const char *e_global,
                      args, nargs, stdin_data, cap);
 }
 
+/* Did this capture reach its cap? Exported: the three key scans ask it of
+ * every read of ONE object (a file version, a commit, a directory).
+ *
+ * jc_proc_capture appends to the capture while it holds fewer than `cap`
+ * bytes, and a read that fills it to `cap` is recorded as a cut. So a
+ * capture that was NOT cut is shorter than `cap`, and one that was cut holds
+ * `cap` bytes and the marker after them: the LENGTH answers the question.
+ * The marker cannot: it is text for a reader, and a file may end with the
+ * same bytes. (The listing stages test the marker; there a line that ends
+ * with it is no object's line.) If jc_proc_capture ever kept exactly `cap`
+ * bytes without a cut, this test would refuse an object of exactly that
+ * size: an error to the safe side. tests/test_proc.c pins the three sizes.
+ *
+ * THE DEFECT (2026-12-04, by effect on a0578ec14). Nothing asked. A file of
+ * 65 MiB with a secret in its last line went out through `push records`
+ * under "1 file version(s) checked, 0 with a secret": the scan had searched
+ * the first 64 MiB. The same for a commit whose message is longer than the
+ * read, through all three pushes. A scan that read a part must refuse. */
+int
+jc_hp_capture_cut(const struct jc_sb *sb, jc_size cap)
+{
+    return (sb != NULL && sb->len >= cap) ? 1 : 0;
+}
+
 /* Read ONE blob by its object SHA into a fresh jc_sb, exported -- the
  * per-blob cat-file the TWO key scans share (M1147, H7; SV:2239). Both the
  * M1056 `mirror push` key scan (key_scan :1434) and the records key scan
@@ -575,8 +598,13 @@ git_m2(struct jc_sb *out, const char *mirror, const char *e_global,
  *       number, byte-identical to the per-loop idiom; the cap is
  *       PUSH_BLOB_CAP (64 MiB); the read child carries no credential flags
  *       (git_m2 :520 -- a blob read never consults the helper).
+ *   2 = the file version is larger than the read (PUSH_BLOB_CAP, 64 MiB):
+ *       the capture was cut (jc_hp_capture_cut). `*out` is EMPTY then: the
+ *       part that was read is neither searched nor printed. A caller that
+ *       only asks `!= 0` refuses, which is right; the two key scans say
+ *       which file and why.
  * `*out` is always a usable (possibly 0-byte) jc_sb the caller frees; on
- * refusal it holds the child's stderr for the caller's `cut_copy` detail.
+ * refusal 1 it holds the child's stderr for the caller's `cut_copy` detail.
  * `e_global` / `e_system` are the two GIT_CONFIG_* clearing slots
  * (behaviour 8's isolation). `raw_rc` may be NULL when the caller does not
  * print the number. */
@@ -595,6 +623,11 @@ jc_hp_blob_read(struct jc_sb *out, const char *mirror,
                  PUSH_BLOB_CAP);
     if (raw_rc != NULL) {
         *raw_rc = brc;
+    }
+    if (brc == 0 && jc_hp_capture_cut(out, (jc_size)PUSH_BLOB_CAP)) {
+        jc_sb_free(out);
+        jc_sb_init(out);
+        return 2;
     }
     return (brc != 0) ? 1 : 0;
 }
@@ -970,14 +1003,23 @@ jc_hp_parse_blobs(const char *text, struct jc_hp_blob_list *bl)
  * pushed). Built internally from the prefix, so the literal refs/heads/master
  * is never emitted (behaviour 12's architectural guard). */
 static int
-build_refspecs(const char *br, int push_kept, char rs[][512], size_t cap)
+build_refspecs(const char *br, int push_kept, int skip_main, int skip_work,
+               char rs[][512], size_t cap)
 {
     int n = 0;
-    jc_snprintf(rs[n], cap, "refs/heads/%s/main:refs/heads/%s/main", br, br);
-    n++;
-    jc_snprintf(rs[n], cap, "refs/heads/%s/work/*:refs/heads/%s/work/*", br, br);
-    n++;
-    if (push_kept) {
+    /* P88: the identity check can hold main back, or the work refset, and
+     * the rest still goes. Never both: the caller does not push then. */
+    if (!skip_main) {
+        jc_snprintf(rs[n], cap, "refs/heads/%s/main:refs/heads/%s/main", br,
+                    br);
+        n++;
+    }
+    if (!skip_work) {
+        jc_snprintf(rs[n], cap, "refs/heads/%s/work/*:refs/heads/%s/work/*",
+                    br, br);
+        n++;
+    }
+    if (push_kept && !skip_work) {
         jc_snprintf(rs[n], cap, "refs/kept/*:refs/heads/%s/kept/*", br);
         n++;
     }
@@ -1020,61 +1062,36 @@ set_add(struct sha_set *ss, const char *sha)
     return 0;
 }
 
-/* Count the UNIQUE commit OIDs of a `cat-file --batch-check='%(objectname)
- * %(objecttype) %(objectsize) %(rest)'` capture. A commit's line is
- * `<oid> commit <size>` (the oid is 40 hex, then a space, then the literal
- * type `commit` -- a tree's line is `<oid> tree <size>` and a blob's is
- * `<oid> blob <size> <path>`, so the type token, not just the first 40 hex
- * chars, decides). The SAME commit reachable from two pushed tips appears on
- * two lines, so the OIDs are deduplicated through `seen`. Returns the number
- * of COMMITS in the range (the report must count commits, P4: the old
- * `count_commit_lines` counted EVERY batch-check line -- a file + its commit
- * -- as a "commit"). The caller owns and passes `seen` (it is the caller's
- * scratch set, distinct from the exclusion set). */
+/* One line of the listing (`cat-file --batch-check='%(objectname)
+ * %(objecttype) %(objectsize) %(rest)'`): a commit's is `<oid> commit
+ * <size>`, a directory's `<oid> tree <size> [<path>]`, a file version's
+ * `<oid> blob <size> <path>`. Returns 1 for a commit and 2 for a directory,
+ * with the id in `oid`; 0 for every other line. The type decides, not the
+ * forty hex digits. A line shorter than an id ends the loop at its newline
+ * or its NUL, which is no hex digit. */
 static int
-count_commit_oids(const char *text, struct sha_set *seen)
+listing_line_kind(const char *p, char oid[41])
 {
-    int n = 0;
-    const char *p;
-    if (text == NULL) {
+    int i;
+    for (i = 0; i < 40; i++) {
+        char c = p[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+              (c >= 'A' && c <= 'F'))) {
+            return 0;
+        }
+    }
+    if (p[40] != ' ') {
         return 0;
     }
-    p = text;
-    while (*p != '\0') {
-        const char *nl;
-        int hex;
-        jc_size i;
-        nl = strchr(p, '\n');
-        /* a commit line: 40 hex, a space, then the literal type `commit`. */
-        hex = 1;
-        for (i = 0; i < 40; i++) {
-            char c = p[i];
-            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                  (c >= 'A' && c <= 'F'))) {
-                hex = 0;
-                break;
-            }
-        }
-        if (hex && p[40] == ' ' && strncmp(p + 41, "commit", 6) == 0) {
-            char oid[41];
-            int n_before;
-            memcpy(oid, p, 40);
-            oid[40] = '\0';
-            n_before = seen->n;
-            set_add(seen, oid);
-            /* set_add appends only when the oid was NOT already present, so
-             * a fresh commit grows seen->n by one; a tip-shared commit
-             * (reachable from two pushed tips) does not. */
-            if (seen->n == n_before + 1) {
-                n++;
-            }
-        }
-        if (nl == NULL) {
-            break;
-        }
-        p = nl + 1;
+    memcpy(oid, p, 40);
+    oid[40] = '\0';
+    if (strncmp(p + 41, "commit ", 7) == 0) {
+        return 1;
     }
-    return n;
+    if (strncmp(p + 41, "tree ", 5) == 0) {
+        return 2;
+    }
+    return 0;
 }
 
 /* The `where the bytes are` report: the three biggest top-2-level directory
@@ -1241,10 +1258,43 @@ resolve_tips(char **tips, int *ntips, const char *mirror, const char *br,
  * child (the reset-then-set credential flags + the identity env); for a
  * file/local URL it is a plain read child. */
 static int
+build_exclusion_ref(struct sha_set *excl, const char *mirror,
+                    const char *stored_url, const char *e_global,
+                    const char *e_system, char *env_url, struct jc_arena *a,
+                    const char *git_token_file, const char *harness_path,
+                    const char *want_ref, char *want_sha, int *want_state,
+                    const char *own_prefix, struct sha_set *excl_other);
+
+static int
 build_exclusion(struct sha_set *excl, const char *mirror,
                 const char *stored_url, const char *e_global,
                 const char *e_system, char *env_url, struct jc_arena *a,
                 const char *git_token_file, const char *harness_path)
+{
+    return build_exclusion_ref(excl, mirror, stored_url, e_global, e_system,
+                               env_url, a, git_token_file, harness_path,
+                               NULL, NULL, NULL, NULL, NULL);
+}
+
+/* build_exclusion, and what the SAME ls-remote says of one ref (P88): with
+ * `want_ref` (a full ref name), *want_state is 0 when the remote does not
+ * list it, 1 when it does and the mirror has that commit (its id is copied
+ * into want_sha, 41 bytes), 2 when it does and the mirror does not have it.
+ * The identity check judges main against the REMOTE'S main, not against
+ * every remote tip: a commit that is already on the remote under another
+ * ref must not reach main unjudged through a merge. With `excl_other` it
+ * also fills a second set: the remote's tips WITHOUT the drive's own work
+ * and kept refs (`own_prefix` is "refs/heads/<prefix>/", followed by
+ * "work/" or "kept/") and without the mirror's tracking refs. That is the range for a FIRST push of
+ * main, when the remote has no main to judge against: other people's
+ * branches are not this push's business, the drive's own work refs are. */
+static int
+build_exclusion_ref(struct sha_set *excl, const char *mirror,
+                    const char *stored_url, const char *e_global,
+                    const char *e_system, char *env_url, struct jc_arena *a,
+                    const char *git_token_file, const char *harness_path,
+                    const char *want_ref, char *want_sha, int *want_state,
+                    const char *own_prefix, struct sha_set *excl_other)
 {
     const char *argv[4];
     char *xflags[3];
@@ -1259,6 +1309,16 @@ build_exclusion(struct sha_set *excl, const char *mirror,
 
     memset(excl, 0, sizeof *excl);
     excl->a = a;
+    if (want_state != NULL) {
+        *want_state = 0;
+    }
+    if (want_sha != NULL) {
+        want_sha[0] = '\0';
+    }
+    if (excl_other != NULL) {
+        memset(excl_other, 0, sizeof *excl_other);
+        excl_other->a = a;
+    }
     /* The ls-remote child carries the SAME credential flags + identity env as
      * the push child (the P1 fix: against GitLab over HTTPS the ls-remote
      * consults the credential helper through the reset-then-set flags, so it
@@ -1368,6 +1428,30 @@ build_exclusion(struct sha_set *excl, const char *mirror,
                 if (rc == 0) {
                     if (set_add(excl, sha) != 0) {
                         return -2;   /* the set is full (or no memory) */
+                    }
+                }
+                if (rc == 0 && excl_other != NULL && own_prefix != NULL) {
+                    jc_size rl = ll - 41;
+                    jc_size pl = (jc_size)strlen(own_prefix);
+                    int own = rl >= pl + 5 &&
+                              memcmp(tab + 1, own_prefix, pl) == 0 &&
+                              (memcmp(tab + 1 + pl, "work/", 5) == 0 ||
+                               memcmp(tab + 1 + pl, "kept/", 5) == 0);
+                    if (!own) {
+                        if (set_add(excl_other, sha) != 0) {
+                            return -2;
+                        }
+                    }
+                }
+                if (want_ref != NULL && want_sha != NULL &&
+                    want_state != NULL) {
+                    jc_size rl = ll - 41;   /* the ref name behind the tab */
+                    if (rl == (jc_size)strlen(want_ref) &&
+                        memcmp(tab + 1, want_ref, rl) == 0) {
+                        *want_state = (rc == 0) ? 1 : 2;
+                        if (rc == 0) {
+                            memcpy(want_sha, sha, 41);
+                        }
                     }
                 }
                 jc_sb_init(&out);
@@ -1593,7 +1677,6 @@ key_scan(const char *mirror, const char *stored_url, const char *br,
     char *tips[PUSH_MAX_TIPS];
     int ntips = 0;
     struct sha_set excl;
-    struct sha_set cseen;
     struct jc_sb out;
     char env_url[512];
     struct jc_hp_blob_list bl;
@@ -1668,13 +1751,9 @@ key_scan(const char *mirror, const char *stored_url, const char *br,
     }
     memset(&bl, 0, sizeof bl);
     bl.a = a;
-    /* The COMMIT count (P4: commits, not the every-object line count the
-     * rev-list emits): the unique commit OIDs of the batch-check capture
-     * (a commit line is `<oid> commit <size>`; a blob is `<oid> blob ...`;
-     * the same commit reachable from two tips is deduplicated). */
-    memset(&cseen, 0, sizeof cseen);
-    cseen.a = a;
-    commits = count_commit_oids(out.data, &cseen);
+    /* The COMMIT count of the report line is taken below, where each commit
+     * is read: one rev-list wrote the listing, so it names a commit once. */
+    commits = 0;
     if (jc_hp_parse_blobs(out.data, &bl) != 0) {
         refuse("the key scan could not read the pushed file versions; the "
                "push is refused (fail-closed)");
@@ -1693,37 +1772,87 @@ key_scan(const char *mirror, const char *stored_url, const char *br,
         jc_sb_free(&out);
         return 1;
     }
-    /* (2) the commits: author, committer and message of each pushed commit
-     * (`git cat-file commit`). A commit that cannot be read refuses. */
-    for (i = 0; i < cseen.n; i++) {
-        struct jc_sb cm;
-        const char *cargv[3];
-        int crc;
-        jc_sb_init(&cm);
-        cargv[0] = (char *)"cat-file";
-        cargv[1] = (char *)"commit";
-        cargv[2] = cseen.items[i];
-        crc = git_m2(&cm, mirror, e_global, e_system, cargv, 3, NULL,
-                     PUSH_BLOB_CAP);
-        if (crc != 0) {
-            refuse("the key scan: the pushed commit %.*s could not be read "
-                   "(cat-file rc=%d); the push is refused (fail-closed)",
-                   PUSH_SHA8(cseen.items[i]), cseen.items[i], crc);
-            jc_sb_free(&cm);
-            jc_sb_free(&out);
-            return 1;
+    /* (2) every commit and every directory of the listing, each read WHOLE.
+     * A commit (`git cat-file commit`): its author and committer lines and
+     * its message. A directory (`git cat-file -p`): the names in it.
+     *
+     * THE TWO DEFECTS THIS FORM ENDS (2026-12-04, by effect on a0578ec14):
+     *  - the commits were kept in a set that holds PUSH_MAX_EXCL (48), and
+     *    the result of the add was not read: the 49th commit and every later
+     *    one was never opened. A push of sixty commits with a secret in the
+     *    message of the oldest went out under "in 48 commit(s) checked".
+     *    This loop walks the listing and keeps no set.
+     *  - the names came from the listing alone (step 1). The listing names
+     *    an object once and names only what the push ADDS: a file whose
+     *    content the remote already has -- a renamed file, a copy, a second
+     *    empty file -- stands in it under no name. Its name is in the new
+     *    DIRECTORY, which the listing does carry, as an id. Hence the read
+     *    of every directory, as the records push and the backlog do it.
+     * An object that cannot be read, or that is larger than the read,
+     * refuses. */
+    {
+        const char *p = out.data;
+        while (p != NULL && *p != '\0') {
+            const char *nl = strchr(p, '\n');
+            char oid[41];
+            int kind = listing_line_kind(p, oid);
+            if (kind != 0) {
+                struct jc_sb ob;
+                const char *cargv[3];
+                const char *what = (kind == 1) ? "commit" : "directory";
+                int crc;
+                if (kind == 1) {
+                    commits++;
+                }
+                jc_sb_init(&ob);
+                cargv[0] = (char *)"cat-file";
+                cargv[1] = (kind == 1) ? (char *)"commit" : (char *)"-p";
+                cargv[2] = oid;
+                crc = git_m2(&ob, mirror, e_global, e_system, cargv, 3, NULL,
+                             PUSH_BLOB_CAP);
+                if (crc != 0) {
+                    refuse("the key scan: the pushed %s %.*s could not be "
+                           "read (cat-file rc=%d); the push is refused "
+                           "(fail-closed)", what, PUSH_SHA8(oid), oid, crc);
+                    jc_sb_free(&ob);
+                    jc_sb_free(&out);
+                    return 1;
+                }
+                if (jc_hp_capture_cut(&ob, (jc_size)PUSH_BLOB_CAP)) {
+                    refuse("the key scan: the pushed %s %.*s is larger than "
+                           "the scan reads (%d MiB or more); the push is "
+                           "refused (fail-closed: the part past the cut "
+                           "would go out unscanned)", what, PUSH_SHA8(oid),
+                           oid, PUSH_BLOB_CAP / (1024 * 1024));
+                    jc_sb_free(&ob);
+                    jc_sb_free(&out);
+                    return 1;
+                }
+                if (bytes_contains(ob.data, ob.len, model_key) ||
+                    bytes_contains(ob.data, ob.len, git_token)) {
+                    if (kind == 1) {
+                        refuse("the key scan: the pushed commit %.*s "
+                               "contains a secret in its message or its "
+                               "author lines (the model key or the git "
+                               "token); the push is refused",
+                               PUSH_SHA8(oid), oid);
+                    } else {
+                        refuse("the key scan: the pushed directory %.*s "
+                               "contains a secret in a file NAME (the model "
+                               "key or the git token); the push is refused",
+                               PUSH_SHA8(oid), oid);
+                    }
+                    jc_sb_free(&ob);
+                    jc_sb_free(&out);
+                    return 1;
+                }
+                jc_sb_free(&ob);
+            }
+            if (nl == NULL) {
+                break;
+            }
+            p = nl + 1;
         }
-        if (bytes_contains(cm.data, cm.len, model_key) ||
-            bytes_contains(cm.data, cm.len, git_token)) {
-            refuse("the key scan: the pushed commit %.*s contains a secret "
-                   "in its message or its author lines (the model key or "
-                   "the git token); the push is refused",
-                   PUSH_SHA8(cseen.items[i]), cseen.items[i]);
-            jc_sb_free(&cm);
-            jc_sb_free(&out);
-            return 1;
-        }
-        jc_sb_free(&cm);
     }
     n = bl.n;
     for (i = 0; i < n; i++) {
@@ -1737,8 +1866,20 @@ key_scan(const char *mirror, const char *stored_url, const char *br,
          * The pre-fix condition here ALSO refused on `blob.data == NULL ||
          * blob.len == 0`, which mistook the legitimate empty read (rc 0, no
          * bytes) for a failure -- the shipped 0.13.0 defect (was :1506). */
-        if (jc_hp_blob_read(&blob, mirror, e_global, e_system, bl.shas[i],
-                            &brc) != 0) {
+        int rd;
+        rd = jc_hp_blob_read(&blob, mirror, e_global, e_system, bl.shas[i],
+                             &brc);
+        if (rd == 2) {
+            refuse("the key scan: the pushed file version %s (%s) is larger "
+                   "than the scan reads (%d MiB or more); the push is "
+                   "refused (fail-closed: the part past the cut would go "
+                   "out unscanned)", bl.shas[i], bl.paths[i],
+                   PUSH_BLOB_CAP / (1024 * 1024));
+            jc_sb_free(&blob);
+            jc_sb_free(&out);
+            return 1;
+        }
+        if (rd != 0) {
             char cut[224];
             cut_copy(cut, sizeof cut, blob.data);
             refuse("the key scan: the pushed file version %s (%s) could not "
@@ -1766,6 +1907,550 @@ key_scan(const char *mirror, const char *stored_url, const char *br,
     say("the key scan: %d file version(s) in %d commit(s) checked, 0 with a "
         "secret", n, commits);
     (void)bad;
+    return 0;
+}
+
+/* ---- P88: the identity check, the third gate --------------------------------
+ * THE DEFECT (2026-11-28). A commit of the drive needs the operator's
+ * identity and three trailers. The first check of that was the gate's ledger,
+ * hours after the push, when the commit could no longer be changed: twelve
+ * commits were accepted by name in seven incidents in three weeks. This gate
+ * applies the ledger's own rule (jc_hp_gateledger_judge_list: one rule, the
+ * stage's) to the commits a push adds, before the push.
+ *
+ *   <prefix>/main      judged against the REMOTE'S main, not against every
+ *                      remote tip: a bad commit already on the remote under
+ *                      another ref must not reach main through a merge.
+ *                      Without a remote main (a first push), or when the
+ *                      mirror does not have that commit: against the
+ *                      remote's tips that are not the drive's own refs.
+ *   the work refset    (and the kept refs with pushKept) judged for what is
+ *                      new on the remote and not on main.
+ *   <prefix>/records   is another verb's push and is not judged at all: its
+ *                      commits are machine snapshots without trailers.
+ *
+ * Two dials, host.pushIdentity and host.pushIdentityWork: off (absent),
+ * warn (the commit is named and pushed) or refuse (that ref kind is left out
+ * of the push; the other still goes, and the push exits 1). No accept list:
+ * an accepted commit is on the remote's main already, and is not judged
+ * again. A read that fails is a refusal of the whole push: what could not
+ * be judged is not pushed. */
+#define ID_OFF 0
+#define ID_WARN 1
+#define ID_REFUSE 2
+
+/* What the last identity check found, for the tick (the header says why). */
+static struct jc_hp_identity_report g_id_report;
+
+const struct jc_hp_identity_report *
+jc_harness_push_identity_last(void)
+{
+    return &g_id_report;
+}
+
+/* One line of the ledger about a commit of `what` ("main" / "work") into the
+ * report. An accepted line is not a bad commit and is not recorded. */
+static void
+id_report_line(const char *what, const char *line)
+{
+    struct jc_hp_identity_report *r = &g_id_report;
+    size_t ll = strlen(line);
+    size_t used;
+    int i;
+
+    if (ll < 9 || line[8] != ' ' || strncmp(line + 9, "accepted:", 9) == 0) {
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        char c = line[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return;
+        }
+    }
+    if (r->first_sha8[0] == '\0') {
+        memcpy(r->first_sha8, line, 8);
+        r->first_sha8[8] = '\0';
+        if ((size_t)jc_snprintf(r->first_line, sizeof r->first_line, "%.*s",
+                                (int)jc_utf8_trunc_len(line,
+                                    sizeof r->first_line - 1), line)
+            >= sizeof r->first_line) {
+            r->cut = 1;
+        }
+    }
+    used = strlen(r->lines);
+    if (used + strlen(what) + 2 + ll + 2 < sizeof r->lines) {
+        jc_snprintf(r->lines + used, sizeof r->lines - used, "%s: %s\n",
+                    what, line);
+    } else {
+        r->cut = 1;
+    }
+    used = strlen(r->set);
+    if (used + strlen(what) + 1 + 8 + 2 < sizeof r->set) {
+        jc_snprintf(r->set + used, sizeof r->set - used, "%s%s:%.*s",
+                    used > 0 ? " " : "", what,
+                    (int)jc_utf8_trunc_len(line, 8), line);
+    } else {
+        r->cut = 1;
+    }
+}
+
+static int
+id_dial(const char *v)
+{
+    if (v == NULL || v[0] == '\0' || strcmp(v, "off") == 0) {
+        return ID_OFF;
+    }
+    if (strcmp(v, "warn") == 0) {
+        return ID_WARN;
+    }
+    if (strcmp(v, "refuse") == 0) {
+        return ID_REFUSE;
+    }
+    return -1;
+}
+
+/* `git rev-list <tips> ^<only_not>`, or, with only_not NULL, `git rev-list
+ * <tips> ^<every exclusion> [^<also_not>] [--not --remotes=origin]`: the
+ * commit ids a push adds, newest first. 0 with the capture in `out`, -1 on a git
+ * failure or a cut capture (fail closed). */
+static int
+id_list(struct jc_sb *out, char **tips, int ntips, const char *only_not,
+        const struct sha_set *excl, const char *also_not, int with_tracking,
+        const char *mirror, const char *e_global, const char *e_system)
+{
+    char rev_args[PUSH_MAX_TIPS + PUSH_MAX_EXCL + 2][72];
+    const char *argv[PUSH_MAX_TIPS + PUSH_MAX_EXCL + 6];
+    int an = 0;
+    int ra = 0;
+    int i;
+    int rc;
+
+    jc_sb_init(out);
+    if (ntips < 0 || ntips > PUSH_MAX_TIPS || excl->n > PUSH_MAX_EXCL) {
+        return -1;
+    }
+    argv[an++] = (char *)"rev-list";
+    for (i = 0; i < ntips; i++) {
+        jc_snprintf(rev_args[ra], sizeof rev_args[ra], "%s", tips[i]);
+        argv[an++] = rev_args[ra++];
+    }
+    if (only_not != NULL) {
+        jc_snprintf(rev_args[ra], sizeof rev_args[ra], "^%s", only_not);
+        argv[an++] = rev_args[ra++];
+    } else {
+        for (i = 0; i < excl->n; i++) {
+            jc_snprintf(rev_args[ra], sizeof rev_args[ra], "^%s",
+                        excl->items[i]);
+            argv[an++] = rev_args[ra++];
+        }
+        if (also_not != NULL) {
+            jc_snprintf(rev_args[ra], sizeof rev_args[ra], "^%s", also_not);
+            argv[an++] = rev_args[ra++];
+        }
+        if (with_tracking) {
+            argv[an++] = (char *)"--not";
+            argv[an++] = (char *)"--remotes=origin";
+        }
+    }
+    argv[an] = NULL;
+    rc = git_m2(out, mirror, e_global, e_system, argv, an, NULL,
+                PUSH_OUT_CAP);
+    if (rc != 0 || capture_is_truncated(out)) {
+        jc_sb_free(out);
+        jc_sb_init(out);
+        return -1;
+    }
+    return 0;
+}
+
+/* Judge the listed commits with the ledger's rule and print each line with
+ * the ref kind before it. The accept vector is the config's
+ * host.ledgerAccept, loaded here with the gate's ledger stage's own loader
+ * (M1243.B1: the "one rule" of the block comment above -- the same
+ * accept-list exemption the stage applies, minus the stage's
+ * --ledger-accept flag: the push has none, the config is the sole source).
+ * 0 with the bad count in *n_bad; -1 when a read failed (fail closed; the
+ * loader's -1 is out of memory only, an unreadable accept file is an EMPTY
+ * list). */
+static int
+id_judge(const char *mirror, const struct jc_sb *ids, const char *addr,
+         const char *models, const char *accept_file, struct jc_arena *a,
+         const char *what, int *n_bad)
+{
+    struct jc_vec accept;   /* the config's host.ledgerAccept, loaded below */
+    FILE *t;
+    char line[2048];
+    int n = 0;
+    int rc;
+
+    *n_bad = 0;
+    if (ids->data == NULL || ids->len == 0) {
+        return 0;   /* this push adds no commit to that ref kind */
+    }
+    if (jc_hp_gateledger_load_accept(
+            (accept_file != NULL && accept_file[0] != '\0') ? accept_file
+                                                            : NULL,
+            a, &accept) != 0) {
+        return -1;   /* out of memory only: fail closed, as a failed read */
+    }
+    t = tmpfile();
+    if (t == NULL) {
+        jc_vec_free(&accept);
+        return -1;
+    }
+    rc = jc_hp_gateledger_judge_list(mirror, ids->data, (size_t)ids->len,
+                                     addr, models, &accept, a, t, &n, n_bad);
+    jc_vec_free(&accept);
+    if (rc != 0) {
+        fclose(t);
+        return -1;
+    }
+    rewind(t);
+    while (fgets(line, sizeof line, t) != NULL) {
+        size_t ll = strlen(line);
+        while (ll > 0 && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) {
+            line[--ll] = '\0';
+        }
+        fprintf(stderr, "jichi-harness: mirror: identity (%s): %s\n", what,
+                line);
+        id_report_line(what, line);
+    }
+    fclose(t);
+    fflush(stderr);
+    return 0;
+}
+
+static int
+identity_check(const char *mirror, const char *stored_url, const char *br,
+               int push_kept, const struct jc_harness_config *cfg,
+               const char *e_global, const char *e_system,
+               struct jc_arena *a, const char *git_token_file,
+               const char *harness_path, int *skip_main, int *skip_work)
+{
+    int d_main = id_dial(cfg->host_push_identity);
+    int d_work = id_dial(cfg->host_push_identity_work);
+    const char *addr = cfg->host_ledger_address;
+    struct sha_set excl;
+    struct sha_set excl_other;   /* the remote's tips that are not the drive's */
+    struct jc_sb out;
+    char env_url[512];
+    char ref_main[512];
+    char own_prefix[512];
+    char rmain[41];
+    char lmain[41];
+    int rstate = 0;
+    int have_lmain = 0;
+    int n_bad = 0;
+    int xrc;
+
+    *skip_main = 0;
+    *skip_work = 0;
+    memset(&g_id_report, 0, sizeof g_id_report);
+    if (d_main < 0 || d_work < 0) {
+        refuse("the config's host.pushIdentity and host.pushIdentityWork "
+               "take off, warn or refuse; \"%s\" is none of them (a word "
+               "that is not known is never read as off); nothing is pushed",
+               d_main < 0 ? cfg->host_push_identity
+                          : cfg->host_push_identity_work);
+        return 2;
+    }
+    if (d_main == ID_OFF && d_work == ID_OFF) {
+        return 0;
+    }
+    if (addr == NULL || addr[0] == '\0') {
+        refuse("the identity check is on (host.pushIdentity or "
+               "host.pushIdentityWork) and the config has no "
+               "host.ledgerAddress, the address every commit must carry; "
+               "nothing is pushed");
+        return 2;
+    }
+    if (cfg->host_ledger_models == NULL ||
+        cfg->host_ledger_models[0] == '\0') {
+        refuse("the identity check is on and the config has no "
+               "host.ledgerModels, the list of model-id prefixes a commit's "
+               "Jichi-Model may begin with (for example [\"jlu/\"]); "
+               "nothing is pushed");
+        return 2;
+    }
+    if (jc_snprintf(ref_main, sizeof ref_main, "refs/heads/%s/main", br)
+        >= (int)sizeof ref_main) {
+        refuse("the identity check: the branch prefix is too long; the push "
+               "is refused (fail-closed)");
+        return 1;
+    }
+    /* The mirror's own main: its full id, or none (a mirror without main
+     * pushes none, and the earlier gates have said so where it matters). */
+    {
+        const char *argv[5];
+        char spec[560];
+
+        jc_snprintf(spec, sizeof spec, "%s^{commit}", ref_main);
+        argv[0] = (char *)"rev-parse";
+        argv[1] = (char *)"--verify";
+        argv[2] = (char *)"-q";
+        argv[3] = spec;
+        argv[4] = NULL;
+        jc_sb_init(&out);
+        if (git_m2(&out, mirror, e_global, e_system, argv, 4, NULL,
+                   PUSH_SMALL_CAP) == 0 && out.data != NULL &&
+            out.len >= 40) {
+            memcpy(lmain, out.data, 40);
+            lmain[40] = '\0';
+            have_lmain = 1;
+        }
+        jc_sb_free(&out);
+    }
+    if (jc_snprintf(own_prefix, sizeof own_prefix, "refs/heads/%s/", br)
+        >= (int)sizeof own_prefix) {
+        refuse("the identity check: the branch prefix is too long; the push "
+               "is refused (fail-closed)");
+        return 1;
+    }
+    xrc = build_exclusion_ref(&excl, mirror, stored_url, e_global, e_system,
+                              env_url, a, git_token_file, harness_path,
+                              ref_main, rmain, &rstate, own_prefix,
+                              &excl_other);
+    if (xrc != 0) {
+        refuse("the identity check could not list the remote's current tips "
+               "(`git ls-remote` of the stored URL failed, or the remote has "
+               "more than %d tips the mirror holds); the push is refused "
+               "(fail-closed)", PUSH_MAX_EXCL);
+        return 1;
+    }
+    /* ---- main ---- */
+    if (d_main != ID_OFF && have_lmain) {
+        char *tip[1];
+
+        tip[0] = lmain;
+        /* Against the remote's main. Without one (a first push), against
+         * the remote's tips that are not the drive's own: a bad commit that
+         * already sits on the remote under a work ref is still judged. */
+        if (id_list(&out, tip, 1, rstate == 1 ? rmain : NULL, &excl_other,
+                    NULL, 0, mirror, e_global, e_system) != 0) {
+            refuse("the identity check could not list the commits %s/main "
+                   "would add; the push is refused (fail-closed)", br);
+            return 1;
+        }
+        xrc = id_judge(mirror, &out, addr, cfg->host_ledger_models,
+                       cfg->host_ledger_accept, a, "main", &n_bad);
+        jc_sb_free(&out);
+        if (xrc != 0) {
+            refuse("the identity check could not read a commit %s/main would "
+                   "add; the push is refused (fail-closed: a commit that "
+                   "was not judged is not pushed)", br);
+            return 1;
+        }
+        g_id_report.main_bad = n_bad;
+        if (n_bad > 0 && d_main == ID_REFUSE) {
+            *skip_main = 1;
+            g_id_report.main_refused = 1;
+            refuse("the identity check: %d commit(s) that %s/main would add "
+                   "do not carry the identity or the trailers (named above, "
+                   "with the ledger's reasons). %s/main is NOT pushed. A "
+                   "commit that is not pushed can still be changed: for the "
+                   "tip, `git commit --amend --trailer \"<Key>: <value>\"`, "
+                   "once per missing trailer; for a merge, `git merge "
+                   "--no-commit <branch>` and then `git commit --trailer "
+                   "...`, since `git merge` takes no --trailer", n_bad, br,
+                   br);
+        } else if (n_bad > 0) {
+            refuse("the identity check (warn): %d commit(s) that %s/main "
+                   "would add do not carry the identity or the trailers "
+                   "(named above); they are pushed, and the gate's ledger "
+                   "will refuse them", n_bad, br);
+        }
+    }
+    /* ---- the work refset (and the kept refs) ---- */
+    if (d_work != ID_OFF) {
+        char *tips[PUSH_MAX_TIPS];
+        int ntips = 0;
+        char pat_work[512];
+        const char *argv[5];
+        const char *q;
+        int an = 0;
+        int over = 0;
+
+        jc_snprintf(pat_work, sizeof pat_work, "refs/heads/%s/work", br);
+        argv[an++] = (char *)"for-each-ref";
+        argv[an++] = pat_work;
+        if (push_kept) {
+            argv[an++] = (char *)"refs/kept";
+        }
+        argv[an++] = (char *)"--format=%(objectname)";
+        argv[an] = NULL;
+        jc_sb_init(&out);
+        if (git_m2(&out, mirror, e_global, e_system, argv, an, NULL,
+                   PUSH_SMALL_CAP) != 0) {
+            jc_sb_free(&out);
+            refuse("the identity check could not list the work refs; the "
+                   "push is refused (fail-closed)");
+            return 1;
+        }
+        q = out.data;
+        while (q != NULL && *q != '\0') {
+            const char *nl = strchr(q, '\n');
+            jc_size ll = (nl != NULL) ? (jc_size)(nl - q)
+                                      : (jc_size)strlen(q);
+            if (ll == 40 && ntips >= PUSH_MAX_TIPS) {
+                over = 1;
+            } else if (ll == 40) {
+                tips[ntips] = (char *)jc_arena_calloc(a, 41);
+                if (tips[ntips] == NULL) {
+                    over = 1;
+                } else {
+                    memcpy(tips[ntips], q, 40);
+                    ntips++;
+                }
+            }
+            if (nl == NULL) {
+                break;
+            }
+            q = nl + 1;
+        }
+        jc_sb_free(&out);
+        if (over) {
+            refuse("the identity check: more work tips than the check can "
+                   "carry (%d); the push is refused (fail-closed)",
+                   PUSH_MAX_TIPS);
+            return 1;
+        }
+        if (ntips > 0) {
+            if (id_list(&out, tips, ntips, NULL, &excl,
+                        have_lmain ? lmain : NULL, 1, mirror, e_global,
+                        e_system) != 0) {
+                refuse("the identity check could not list the commits the "
+                       "work refset would add; the push is refused "
+                       "(fail-closed)");
+                return 1;
+            }
+            xrc = id_judge(mirror, &out, addr, cfg->host_ledger_models,
+                           cfg->host_ledger_accept, a, "work", &n_bad);
+            jc_sb_free(&out);
+            if (xrc != 0) {
+                refuse("the identity check could not read a commit the work "
+                       "refset would add; the push is refused (fail-closed)");
+                return 1;
+            }
+            g_id_report.work_bad = n_bad;
+            if (n_bad > 0 && d_work == ID_REFUSE) {
+                *skip_work = 1;
+                g_id_report.work_refused = 1;
+                refuse("the identity check: %d commit(s) that the %s/work "
+                       "refset would add do not carry the identity or the "
+                       "trailers (named above). The work refset is NOT "
+                       "pushed", n_bad, br);
+            } else if (n_bad > 0) {
+                refuse("the identity check (warn): %d commit(s) that the "
+                       "%s/work refset would add do not carry the identity "
+                       "or the trailers (named above). They are pushed: "
+                       "work in progress leaves the host. Each must be "
+                       "right before it reaches %s/main", n_bad, br, br);
+            }
+        }
+    }
+    return 0;
+}
+
+/* The identity check for ONE tip that is about to be pushed to <prefix>/main
+ * by another path than `mirror push`: the stepwise `push backlog` (F54). That
+ * command moves the same ref on the remote as the tick does, in steps a
+ * person names, and had the key scan and the size check on every step and no
+ * identity check: with host.pushIdentity on refuse the tick held a commit
+ * back, and `push backlog <that commit>` with the same config pushed it
+ * (measured 2026-12-04 on harness_push_identity's fixture). A check that one
+ * path applies and a second path to the same ref does not is a check on the
+ * path, not on the ref.
+ *
+ * Judged: the commits reachable from `tip` and not from `base` (the remote's
+ * main as the caller reads it; NULL when the remote has none, and then every
+ * commit reachable from the tip), in `repo`, with the SAME dial
+ * (host.pushIdentity), the same rule, the same accept list and the same lines
+ * on stderr as identity_check's main arm. Returns 0 when the step may be
+ * pushed (the dial is off, nothing is bad, or the dial is warn and the bad
+ * commits were named); 1 when it must not (the dial is refuse and a commit is
+ * bad, or the commits could not be listed or read: fail closed); 2 for a
+ * config that turns the check on and does not say with what. *n_bad is the
+ * number of bad commits. */
+int
+jc_hp_identity_judge_tip(const char *repo, const char *tip, const char *base,
+                         const char *br, const struct jc_harness_config *cfg,
+                         const char *e_global, const char *e_system,
+                         struct jc_arena *a, int *n_bad)
+{
+    int d_main = id_dial(cfg->host_push_identity);
+    const char *addr = cfg->host_ledger_address;
+    struct sha_set none;
+    struct jc_sb out;
+    char *tips[1];
+    char tipbuf[72];
+    int xrc;
+
+    *n_bad = 0;
+    memset(&g_id_report, 0, sizeof g_id_report);
+    if (d_main < 0) {
+        refuse("the config's host.pushIdentity takes off, warn or refuse; "
+               "\"%s\" is none of them (a word that is not known is never "
+               "read as off); nothing is pushed", cfg->host_push_identity);
+        return 2;
+    }
+    if (d_main == ID_OFF) {
+        return 0;
+    }
+    if (addr == NULL || addr[0] == '\0') {
+        refuse("the identity check is on (host.pushIdentity) and the config "
+               "has no host.ledgerAddress, the address every commit must "
+               "carry; nothing is pushed");
+        return 2;
+    }
+    if (cfg->host_ledger_models == NULL ||
+        cfg->host_ledger_models[0] == '\0') {
+        refuse("the identity check is on and the config has no "
+               "host.ledgerModels, the list of model-id prefixes a commit's "
+               "Jichi-Model may begin with (for example [\"jlu/\"]); "
+               "nothing is pushed");
+        return 2;
+    }
+    if (tip == NULL || jc_snprintf(tipbuf, sizeof tipbuf, "%s", tip)
+                       >= (int)sizeof tipbuf) {
+        refuse("the identity check: the step's tip is not a commit id; the "
+               "step is refused (fail-closed)");
+        return 1;
+    }
+    memset(&none, 0, sizeof none);
+    none.a = a;
+    tips[0] = tipbuf;
+    if (id_list(&out, tips, 1, base, &none, NULL, 0, repo, e_global,
+                e_system) != 0) {
+        refuse("the identity check could not list the commits this step "
+               "would add to %s/main; the step is refused (fail-closed)", br);
+        return 1;
+    }
+    xrc = id_judge(repo, &out, addr, cfg->host_ledger_models,
+                   cfg->host_ledger_accept, a, "main", n_bad);
+    jc_sb_free(&out);
+    if (xrc != 0) {
+        refuse("the identity check could not read a commit this step would "
+               "add to %s/main; the step is refused (fail-closed: a commit "
+               "that was not judged is not pushed)", br);
+        return 1;
+    }
+    g_id_report.main_bad = *n_bad;
+    if (*n_bad > 0 && d_main == ID_REFUSE) {
+        g_id_report.main_refused = 1;
+        refuse("the identity check: %d commit(s) that this step would add to "
+               "%s/main do not carry the identity or the trailers (named "
+               "above, with the ledger's reasons). The step is NOT pushed, "
+               "and no later step is tried. A commit that is not pushed can "
+               "still be changed: for the tip, `git commit --amend --trailer "
+               "\"<Key>: <value>\"`, once per missing trailer", *n_bad, br);
+        return 1;
+    }
+    if (*n_bad > 0) {
+        refuse("the identity check (warn): %d commit(s) that this step would "
+               "add to %s/main do not carry the identity or the trailers "
+               "(named above); they are pushed, and the gate's ledger will "
+               "refuse them", *n_bad, br);
+    }
     return 0;
 }
 
@@ -1965,6 +2650,8 @@ jc_harness_mirror_push_run(const char *config_path,
     int ne = 0;
     int rc;
     int push_kept;   /* the `pushKept` gate (default off): the kept refspec */
+    int skip_main = 0;   /* P88: the identity check holds main back */
+    int skip_work = 0;   /* P88: ... or the work refset */
 
     if (mirror_dir == NULL || mirror_dir[0] == '\0') {
         refuse("needs the mirror directory: "
@@ -2076,8 +2763,8 @@ jc_harness_mirror_push_run(const char *config_path,
      * absolute path (the P1 fix: the ls-remote child is built like the push
      * child -- the same reset-then-set flags + the same identity env). */
     if (!self_exe(harness_path, sizeof harness_path)) {
-        refuse("could not resolve the harness's own path (readlink "
-               "/proc/self/exe failed); the push cannot name the credential "
+        refuse("could not resolve the harness's own path (jc_self_exe "
+               "failed); the push cannot name the credential "
                "helper; refused");
         return 1;
     }
@@ -2091,6 +2778,20 @@ jc_harness_mirror_push_run(const char *config_path,
     if (size_check(mirror_dir, stored_url, cfg.drive_branch_prefix, push_kept,
                    e_global, e_system, a, cfg.git_token_file,
                    harness_path) != 0) {
+        return 1;
+    }
+    /* P88: the identity check, the third gate. It decides per kind of ref:
+     * a refusal of main does not stop the work refset, and the other way. */
+    rc = identity_check(mirror_dir, stored_url, cfg.drive_branch_prefix,
+                        push_kept, &cfg, e_global, e_system, a,
+                        cfg.git_token_file, harness_path, &skip_main,
+                        &skip_work);
+    if (rc != 0) {
+        return rc;
+    }
+    if (skip_main && skip_work) {
+        refuse("the identity check holds back %s/main and the work refset: "
+               "nothing is pushed", cfg.drive_branch_prefix);
         return 1;
     }
     /* Step 4: the push, by the stored absolute URL (never the `origin`
@@ -2159,8 +2860,8 @@ jc_harness_mirror_push_run(const char *config_path,
             }
         }
 
-        nrs = build_refspecs(cfg.drive_branch_prefix, push_kept, rs,
-                             sizeof rs[0]);
+        nrs = build_refspecs(cfg.drive_branch_prefix, push_kept, skip_main,
+                             skip_work, rs, sizeof rs[0]);
         jc_sb_init(&out);
         args[an++] = (char *)"push";
         args[an++] = (char *)"-q";
@@ -2171,6 +2872,23 @@ jc_harness_mirror_push_run(const char *config_path,
         args[an] = NULL;
         rc = git_child(&out, mirror_dir, e_global, e_system, cflags, nc,
                        penv, ne, args, an, NULL, PUSH_SMALL_CAP);
+        if (rc == 0 && skip_main) {
+            /* The rest went, main did not: a refusal, so the caller (the
+             * push tick) sees a failed push and its page can fire. */
+            say("pushed the %s/work refset%s to %s; %s/main was NOT pushed "
+                "(the identity check, above)",
+                cfg.drive_branch_prefix, push_kept ? " and the kept refs" : "",
+                stored_url, cfg.drive_branch_prefix);
+            jc_sb_free(&out);
+            return 1;
+        }
+        if (rc == 0 && skip_work) {
+            say("pushed %s/main to %s; the %s/work refset was NOT pushed "
+                "(the identity check, above)",
+                cfg.drive_branch_prefix, stored_url, cfg.drive_branch_prefix);
+            jc_sb_free(&out);
+            return 1;
+        }
         if (rc == 0) {
             say("pushed %s/main and the %s/work refset%s to %s",
                 cfg.drive_branch_prefix, cfg.drive_branch_prefix,
@@ -2410,18 +3128,25 @@ jc_hp_git_run(struct jc_arena *a, const char *workdir,
         }
         out[copyn] = '\0';
     }
-    /* err_line: first non-empty line, truncated to 512. */
+    /* err_line: first non-empty line, truncated to 512. M1276 (card [213]):
+     * the window e/s is RELATIVE to p -- p already points at the line's
+     * start (it advances by `p = nl + 1`). The old code tracked the line's
+     * ABSOLUTE offset in cap.data (line_start) and indexed p with it, so
+     * byte s of the line was read from cap.data[2*line_start + s]: the
+     * offset doubled whenever the capture started with a blank line
+     * ("ARKER" instead of "MARKER"), drifting further per blank line until
+     * it read past the capture. Every no-blank-first caller is byte
+     * identical (the old line_start == 0 path). */
     if (err_line != NULL) {
         const char *p = cap.data;
-        int line_start = 0;
         int found = 0;
         err_line[0] = '\0';
         p = p != NULL ? p : "";
         while (*p != '\0' && !found) {
             const char *nl = strchr(p, '\n');
             int llen = (nl != NULL) ? (int)(nl - p) : (int)strlen(p);
-            int e = line_start + llen;
-            int s = line_start;
+            int e = llen;
+            int s = 0;
             while (s < e && (p[s] == ' ' || p[s] == '\t')) {
                 s++;
             }
@@ -2437,7 +3162,6 @@ jc_hp_git_run(struct jc_arena *a, const char *workdir,
             if (nl == NULL) {
                 break;
             }
-            line_start = (int)(nl - cap.data) + 1;
             p = nl + 1;
         }
     }
@@ -2763,7 +3487,7 @@ hp_range_shas(const struct jc_sb *rev, struct jc_arena *a,
  *   e_system     -- the "GIT_CONFIG_SYSTEM=<path>" env-slot string.
  *   git_token_file -- the git-token file PATH (the credential helper reads
  *                     it; the ls-remote child's identity env).
- *   harness_path -- the harness's own path (readlink /proc/self/exe), for
+ *   harness_path -- the harness's own path (jc_self_exe), for
  *                     the credential.helper=<path> credential-helper flag.
  *   out_shas     -- receives the arena-allocated pushed-object OID array.
  *   out_count    -- receives its length (0 when nothing is new).

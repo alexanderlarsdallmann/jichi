@@ -35,6 +35,7 @@ static void test_tool_nul_read_marker(void);
 static void test_tool_nul_apply_patch_refused(void);
 static void test_normalize_args_repair_telemetry(void);
 static void test_run_tool_sigchld_site(void);   /* M987: the run-tool reap pin */
+static void test_m1291_repair_comment_tooth(void);
 #ifdef JC_FAULT
 static void test_tool_write_restore_fault(void);
 static void test_tool_write_restore_once_fault(void);
@@ -503,7 +504,7 @@ static void test_normalize_args_helper(void)
      * must see the inner `path` field, not the wrapper structure. */
     norm = jc_tool_normalize_args("write_file", sch_write,
         "{\"write_file\":{\"path\":\"src/a.txt\",\"content\":\"hello\"}}",
-        &app, &repaired);
+        &app, 0, &repaired);
     if (JC_REQUIRE(norm != NULL)) {
         const char *path = jc_json_get_str(norm, "path", NULL);
         /* The helper should unwrap and expose the inner path. */
@@ -517,7 +518,7 @@ static void test_normalize_args_helper(void)
      * but a model might send it as a JSON string. The executor unstrings it. */
     norm = jc_tool_normalize_args("apply_patch", sch_apply,
         "{\"edits\":\"[{\\\"path\\\":\\\"src/b.txt\\\",\\\"old_string\\\":\\\"x\\\",\\\"new_string\\\":\\\"y\\\"}]\"}",
-        &app, &repaired);
+        &app, 0, &repaired);
     if (JC_REQUIRE(norm != NULL)) {
         cJSON *edits = cJSON_GetObjectItem(norm, "edits");
         /* The helper should unstring and produce a real array. */
@@ -535,7 +536,7 @@ static void test_normalize_args_helper(void)
     /* Case 3: both wrapper and stringified. A single call with both transformations. */
     norm = jc_tool_normalize_args("apply_patch", sch_apply,
         "{\"apply_patch\":{\"edits\":\"[{\\\"path\\\":\\\"src/c.txt\\\"}]\"}}",
-        &app, &repaired);
+        &app, 0, &repaired);
     if (JC_REQUIRE(norm != NULL)) {
         const char *path = NULL;
         /* First unwrap: inner is {"edits":"[...]"} */
@@ -553,7 +554,7 @@ static void test_normalize_args_helper(void)
      * only fire when repaired == 1. */
     norm = jc_tool_normalize_args("write_file", sch_write,
         "{\"path\":\"src/d.txt\",\"content\":\"hello\",}",  /* trailing comma */
-        &app, &repaired);
+        &app, 0, &repaired);
     if (JC_REQUIRE(norm != NULL)) {
         const char *path = jc_json_get_str(norm, "path", NULL);
         JC_CHECK_STR(path, "src/d.txt");
@@ -616,7 +617,7 @@ static void test_normalize_args_repair_telemetry(void)
     /* (a) FAILED repair: unquoted key is unrepairable. Returns NULL and emits
      * args_repair with ok:false (and kind:"json" after the fix). */
     norm = jc_tool_normalize_args("write_file", sch_write,
-        "{path: \"a.c\"}", &app, &repaired);
+        "{path: \"a.c\"}", &app, 0, &repaired);
     JC_CHECK(norm == NULL);  /* unrepairable */
     if (norm == NULL) {
         jc_eventlog_close(&log);
@@ -637,7 +638,7 @@ static void test_normalize_args_repair_telemetry(void)
    JC_CHECK(jc_eventlog_open(&log, path, NULL, JC_EVENTLOG_FULL) == JC_OK);
     app.telemetry = &log;
     norm = jc_tool_normalize_args("write_file", sch_write,
-        "{\"path\": \"a.c\",}", &app, &repaired);
+        "{\"path\": \"a.c\",}", &app, 0, &repaired);
     JC_CHECK(norm != NULL);  /* repaired successfully */
     if (norm != NULL) {
         cJSON_Delete(norm);
@@ -689,7 +690,7 @@ static void test_normalize_args_emits_once(void)
     norm = jc_tool_normalize_args("apply_patch", sch_apply,
         "{\"edits\":\"[{\\\"path\\\":\\\"src/b.txt\\\",\\\"old_string\\\":\\\"x\\\","
         "\\\"new_string\\\":\\\"y\\\"}]\"}",
-        &app, &repaired);
+        &app, 0, &repaired);
     JC_REQUIRE(norm != NULL);
     JC_CHECK(cJSON_IsArray(cJSON_GetObjectItem(norm, "edits")));
     cJSON_Delete(norm);
@@ -704,13 +705,17 @@ static void test_normalize_args_emits_once(void)
         content[0] = '\0';
     }
 
-    /* (b) The fence's path (app == NULL) performs the SAME transform but emits
-     * NOTHING -- this is what stops the double-log under an armed scope. A
-     * call with a NULL app and a FRESH log (path2) must leave it empty. */
+    /* (b) The fence's path performs the SAME transform but emits NOTHING --
+     * this is what stops the double-log under an armed scope. Since
+     * 2026-12-04 the fence passes the app with `quiet` set (it passed NULL
+     * before, and a NULL app could not have written to this log whatever the
+     * code did: the check was green by construction). The app's telemetry IS
+     * this log, reopened on a FRESH file (path2), and the call must leave it
+     * empty. */
     JC_CHECK(jc_eventlog_open(&log, path2, NULL, JC_EVENTLOG_FULL) == JC_OK);
     norm = jc_tool_normalize_args("apply_patch", sch_apply,
         "{\"apply_patch\":{\"edits\":\"[{\\\"path\\\":\\\"src/c.txt\\\"}]\"}}",
-        NULL, NULL);
+        &app, 1, NULL);
     JC_REQUIRE(norm != NULL);
     /* The transform still happened (app-independent): the inner `edits` is
      * unwrapped AND unstringed to a real array. */
@@ -720,6 +725,38 @@ static void test_normalize_args_emits_once(void)
     JC_CHECK(jc_read_file(path2, &content, &len, a) == JC_OK);
     /* Red before the NULL-app fix: the fence passed the real app, so this
      * would contain the unwrap+unstring events. */
+    JC_CHECK(len == 0 || content == NULL ||
+             strstr(content, "args_repair") == NULL);
+
+    /* (c) The quiet path makes every DECISION the writing path makes (card
+     * [90]). The two refusals read the app: a reply cut off at the output
+     * limit is not repaired, and a replayed placeholder is not arguments.
+     * With a NULL app the fence skipped both and judged the path in a tree
+     * the executor would refuse to run. Each returns NULL here, writes no
+     * event and moves no counter; and the control, the same severed text in
+     * a reply that was NOT cut, is repaired, quietly. */
+    JC_CHECK(jc_eventlog_open(&log, path2, NULL, JC_EVENTLOG_FULL) == JC_OK);
+    app.last_response_truncated = 1;
+    norm = jc_tool_normalize_args("write_file", NULL,
+        "{\"path\":\"big.txt\",\"content\":\"aaaa\"", &app, 1, NULL);
+    JC_CHECK(norm == NULL);
+    cJSON_Delete(norm);
+    app.last_response_truncated = 0;
+    norm = jc_tool_normalize_args("write_file", NULL,
+        "{\"path\":\"big.txt\",\"content\":\"aaaa\"", &app, 1, &repaired);
+    JC_CHECK(norm != NULL && repaired == 1);
+    cJSON_Delete(norm);
+    app.placeholder_total = 0;
+    norm = jc_tool_normalize_args("write_file", NULL,
+        "{\"elided\":\"PLACEHOLDER, not arguments\",\"path\":\"notes.txt\"}",
+        &app, 1, NULL);
+    JC_CHECK(norm == NULL);
+    JC_CHECK(app.placeholder_total == 0);
+    cJSON_Delete(norm);
+    jc_eventlog_close(&log);
+    content = NULL;
+    len = 0;
+    JC_CHECK(jc_read_file(path2, &content, &len, a) == JC_OK);
     JC_CHECK(len == 0 || content == NULL ||
              strstr(content, "args_repair") == NULL);
 
@@ -841,6 +878,107 @@ static void test_fence_denial_is_policy(void)
     jc_arena_free(a);
 }
 
+/* M1283 (ireko course 4c): include/jc_tool.h names the args_repair telemetry
+ * kind "repair"; the emitter writes "json" (jc_tool.c:634). A byte-tooth
+ * (M1277 idiom, as test_json_number_len reads cJSON.c) reads the header's
+ * bytes at test time and pins the comment to the emitter:
+ *   - Cell A (RED pre-fix): the repaired_out flag comment names kind:"json".
+ *   - Cell B (RED pre-fix): the stale name kind:"repair" is gone from the
+ *     header. (tests/test_tool.c:593 keeps its history note on purpose --
+ *     different file, untouched.)
+ *   - Cell C (control, GREEN pre- AND post-fix): the emitter's wire value is
+ *     still "json" -- the exact M981 line at jc_tool.c:634.
+ * C89: the sources are slurped with fopen/fread into static buffers,
+ * NUL-terminated, searched with strstr; no sprintf. The buffers are sized
+ * from the measured file sizes (include/jc_tool.h is ~33 KB on 2026-12-05;
+ * src/tools/jc_tool.c is ~84 KB). */
+static void test_m1283_header_kind_byte_tooth(void)
+{
+    static char hdr[48 * 1024];   /* include/jc_tool.h is ~33 KB */
+    static char csrc[128 * 1024]; /* src/tools/jc_tool.c is ~84 KB */
+    FILE *f;
+    size_t got;
+    char *hay;
+    char *cjson;
+
+    f = fopen("include/jc_tool.h", "rb");
+    if (f != NULL) {
+        got = fread(hdr, 1, sizeof(hdr) - 1, f);
+        fclose(f);
+        hdr[got] = '\0';
+    } else {
+        hdr[0] = '\0';
+    }
+    hay = hdr;
+
+    f = fopen("src/tools/jc_tool.c", "rb");
+    if (f != NULL) {
+        got = fread(csrc, 1, sizeof(csrc) - 1, f);
+        fclose(f);
+        csrc[got] = '\0';
+    } else {
+        csrc[0] = '\0';
+    }
+    cjson = csrc;
+
+    /* Cell A (RED pre-fix): the header's repaired_out comment names the
+     * kind "json" -- the value the emitter actually writes. */
+    JC_CHECK(strstr(hay, "kind:\"json\"") != NULL);
+    /* Cell B (RED pre-fix, the flip side): the stale name is gone from the
+     * header. */
+    JC_CHECK(strstr(hay, "kind:\"repair\"") == NULL);
+    /* Cell C (control, GREEN pre- and post-fix): the emitter's wire value is
+     * still "json" -- the exact M981 line jc_tool.c:634. */
+    JC_CHECK(strstr(cjson, "\"kind\", \"json\"") != NULL);
+}
+
+/* M1291 (ireko course 4c, L1 of the course-closure live set): the second
+ * repair cell in test_args_repair_execute was annotated as a Python-literal
+ * repair, but the string it executes (list_files, \"depth\": 1,}) is a
+ * TRAILING-COMMA JSON repair -- the M148 class -- and no Python-literal cell
+ * exists in this file. A byte-tooth (M1277/M1283 idiom) reads this file's
+ * own bytes and pins the corrected comment:
+ *   - Cell A (RED pre-fix): the corrected line is present.
+ *   - Cell B (RED pre-fix): the wrong Python-literal wording is gone
+ *     (the byte tooth's own comment must not quote it back verbatim,
+ *     so it is paraphrased here).
+ *   - Cell C (control, GREEN pre- AND post-fix): the list_files repair call
+ *     the comment annotates is still there, so the tooth cannot go green by
+ *     the call being deleted.
+ * C89: the file is slurped with fopen/fread into a static buffer, NUL-
+ * terminated, searched with strstr; no sprintf. The buffer is sized for the
+ * measured file size (tests/test_tool.c is ~137 KB on 2026-12-06). */
+static void test_m1291_repair_comment_tooth(void)
+{
+    static char self[256 * 1024];   /* tests/test_tool.c is ~137 KB */
+    FILE *f;
+    size_t got;
+
+    f = fopen("tests/test_tool.c", "rb");
+    if (f != NULL) {
+        got = fread(self, 1, sizeof(self) - 1, f);
+        fclose(f);
+        self[got] = '\0';
+    } else {
+        self[0] = '\0';
+    }
+
+    /* Cell A (RED pre-fix): the corrected comment line names the
+     * trailing-comma JSON repair, the M148 class. The needle is split
+     * into adjacent literals so this very source line cannot satisfy
+     * the search on its own. */
+    JC_CHECK(strstr(self,
+                    "/* Trailing-comma JSON repaired the same way "
+                    "(the M148 class). */") != NULL);
+    /* Cell B (RED pre-fix, the flip side): the wrong Python-literal
+     * wording is gone from the file. Same adjacent-literal split: the
+     * needle must not appear contiguously in this source line. */
+    JC_CHECK(strstr(self, "Python literal " "repaired") == NULL);
+    /* Cell C (control, GREEN pre- and post-fix): the list_files repair call
+     * the comment annotates is still there. */
+    JC_CHECK(strstr(self, "jc_tool_execute(&reg, \"list_files\",") != NULL);
+}
+
 void test_tool(void)
 {
     struct jc_arena *a = jc_arena_new(0);
@@ -861,6 +999,8 @@ void test_tool(void)
     test_normalize_args_helper();
     test_normalize_args_emits_once();
     test_normalize_args_repair_telemetry();
+    test_m1283_header_kind_byte_tooth();
+    test_m1291_repair_comment_tooth();
     test_tool_nul_edit_refused();
     test_tool_nul_read_marker();
     test_tool_nul_apply_patch_refused();
@@ -2402,7 +2542,7 @@ void test_args_repair_execute(void)
              strstr(res.content, "could not parse") == NULL);
     jc_tool_result_free(&res);
 
-    /* Python literal repaired the same way (list_files' recursive flag). */
+    /* Trailing-comma JSON repaired the same way (the M148 class). */
     jc_tool_execute(&reg, "list_files", "{\"path\": \".\", \"depth\": 1,}",
                     &res, &app);
     JC_CHECK(res.is_error == 0);
@@ -2479,6 +2619,24 @@ void test_tool_unstring(void)
         JC_CHECK(cJSON_IsObject(cJSON_GetObjectItem(a, "opts")));
         /* the string parameter is untouched */
         JC_CHECK_STR(jc_json_get_str(a, "path", ""), "/tmp/x");
+        cJSON_Delete(a);
+    }
+
+    /* The same parameter given TWICE. A read returns the last member, so the
+     * last is the one to convert, and the count is the number of values a
+     * read now sees converted: one. (Until 2026-12-04 the replace changed the
+     * FIRST member each time: the pass counted two fixes, and the read still
+     * returned the string.) */
+    {
+        cJSON *a = cJSON_Parse("{\"todos\":\"[1]\",\"todos\":\"[2]\"}");
+        cJSON *got;
+        if (JC_REQUIRE(a != NULL)) {
+            JC_CHECK(jc_tool_unstring_args(a, schema) == 1);
+            got = cJSON_GetObjectItem(a, "todos");
+            JC_CHECK(got != NULL && cJSON_IsArray(got));
+            JC_CHECK(cJSON_IsArray(got) && cJSON_GetArraySize(got) == 1 &&
+                     cJSON_GetArrayItem(got, 0)->valuedouble == 2.0);
+        }
         cJSON_Delete(a);
     }
 

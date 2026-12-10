@@ -28,6 +28,17 @@
 # core, incl. the loopback-silence half) are unchanged; 5-8 cover the widening.
 . "$(dirname "$0")/_smoke.sh"
 
+# NOTHING HERE LEAVES THIS MACHINE (2026-11-28). The configs below name private
+# addresses (192.168/16, 10/8) because the check is about how jichi CLASSIFIES
+# them: private is not loopback. jichi's doctor then tries them, and such an
+# address can be a real device on the network this runs on -- measured by the
+# drive's supervisor with a connect() logger: one connect to 10.0.0.5:80 and two
+# to 192.168.1.10:8080. Every proxy variable libcurl reads points at a closed
+# local port, so those attempts fail here; vendor_host_lint holds it.
+http_proxy=http://127.0.0.1:1; https_proxy=http://127.0.0.1:1; HTTPS_PROXY=http://127.0.0.1:1
+no_proxy=127.0.0.1,localhost; NO_PROXY=$no_proxy
+export http_proxy https_proxy HTTPS_PROXY no_proxy NO_PROXY
+
 t_plan 8
 smoke_home
 tmp=$(smoke_tmp)

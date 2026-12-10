@@ -144,6 +144,11 @@ struct jc_pool_task_snap {
     int    compactions;   /* W2.2: total compact events (sig) */
     double dup24;         /* W2.2: near-dup share of the last 24 calls (sig) */
     int    flag;          /* W2.2/W2.3: 1 = the flag fired, 0 = not yet */
+    /* F22, second step: operator notes (inject-task) per task. */
+    int    notes_accepted; /* what the parent accepted, known at once */
+    int    notes_read;     /* how many of them a request of the task's model
+                            * carried; -1 = not known (the task is live, or it
+                            * ended without a result) */
 };
 
 /* The published batch snapshot, refreshed by the pool every loop iteration. */
@@ -276,6 +281,16 @@ struct jc_control {
                                * `pending` -- set at the two places that own the
                                * buffer (the inject accept and the fold), never
                                * by a second writer of `injected`. */
+    long folded_notes;        /* F38: notes the fold put into the history,
+                               * counted beside app->pool_notes_folded so the
+                               * end-of-run report can say how many of them no
+                               * request carried                            */
+    int  closing;             /* F38: the run has ended; an inject that
+                               * arrives now is refused, because no model
+                               * call will ever apply it                    */
+    long refused_at_end;      /* F38: injects refused for that reason       */
+    int  reported;            /* F38: the end-of-run report is out; a refusal
+                               * after it can only go to stderr             */
     long serve_pid;           /* SV:1848 (M1103): the socket's owner: only that
                                * process serves it. Set to getpid() at the end
                                * of jc_control_open. A FORKED pool child
@@ -312,6 +327,29 @@ jc_status jc_control_open(struct jc_control *c, const char *path);
  * instead of reporting a generic open failure. */
 int jc_control_available(void);
 void jc_control_close(struct jc_control *c);
+
+/* F38 (the operator's decision of 2026-11-28): the words of the reply to an
+ * accepted `inject`. They say what the server knows when it answers: the note
+ * is queued. A run whose current model call is its last makes no next call,
+ * and the note is then never applied. */
+#define JC_CTL_INJECT_NOTE \
+    "queued; it is applied at the next model call, if the run makes one"
+
+/* F38: how many operator notes this run accepted and no model request
+ * carried: those still queued, and those folded into the history at a
+ * boundary after which the run made no request. */
+long jc_control_unapplied(const struct jc_app *app, const struct jc_control *c);
+
+/* F38: at the END of a run, before the telemetry log is closed. When
+ * channel is marked closing and the connections that waited through the
+ * run's last model call are served once more: an `inject` among them is
+ * REFUSED (the sender, if it still listens, is told at once) and counted.
+ * Then, when anything was accepted and not applied or refused at the end:
+ * one line on stderr, one `inject_unapplied` telemetry event (count, queued,
+ * refused), one line in the control journal -- the record for a sender that
+ * gave up waiting. No exit code changes. Safe on a control that was never
+ * opened. */
+void jc_control_report_unapplied(struct jc_app *app, struct jc_control *c);
 
 /* Resolve the default socket path (~/.jichi.d/control/<pid>.sock). */
 void jc_control_default_path(char *out, jc_size cap);

@@ -1,4 +1,4 @@
-.TH JICHI 1 "2026-11-27" "jichi 0.15.1" "User Commands"
+.TH JICHI 1 "2026-12-06" "jichi 0.16.0" "User Commands"
 .SH NAME
 jichi \- terminal AI coding agent, written in C89
 .SH SYNOPSIS
@@ -227,7 +227,8 @@ Audit log path (default ~/.jichi.d/runs/<id>.jsonl; \- disables)
 .TP
 .B \-\-control [path]
 Open a mid\-run control socket (default ~/.jichi.d/control/<pid>.sock;
-steer with `jichi control <sock> status|inject|pause|resume|abort|mode`)
+steer with `jichi control <sock> status|inject|pause|resume|abort|mode|
+stop\-task|inject\-task|cancel\-cmd`)
 .SS Event logging / telemetry (opt\-in; for analyzing jichi itself)
 .TP
 .B \-\-log\-level <tier>
@@ -649,8 +650,10 @@ One triage row per bounded run's journal (newest first; \-\-all shows every run;
 .TP
 .B control <sock> <verb>
 Steer a running \-\-control run: status | inject <text> | pause [\-\-extend] |
-resume | abort | mode <chat|plan>  (\-\-extend credits the paused
-time back to the deadline; mode only ever NARROWS the posture)
+resume | abort | mode <chat|plan> | stop\-task <n> [reason...]
+inject\-task <n> <text...> | cancel\-cmd [<n> [reason...]]
+(\-\-extend credits the paused time back to the deadline; mode only ever
+NARROWS the posture)
 .TP
 .B learn analyze [path]
 Mine telemetry + recent sessions for recurring problems (offline)

@@ -120,18 +120,25 @@ Read it in order:
 Two functions call `jc_tool_normalize_args`: the executor,
 `src/tools/jc_tool.c:jc_tool_execute`, and the edit-scope fence,
 `src/chat/jc_agent.c:call_out_of_scope_path`. M981 made the fence call the same
-helper, so that the fence checks the same repaired tree the tool will run on (with
-one exception, the cut-off reply, below). The fence passes NULL for `app`, so the telemetry event is written once, by the
-executor. The cut-off check above needs `app` too, and the fence passes none
-(`src/chat/jc_agent.c:call_out_of_scope_path` calls `jc_tool_normalize_args` with
-`app` set to NULL), so the fence does not make that check: on a reply that was cut
-off, the fence repairs the text and checks the path in the repaired tree, a tree
-the executor would then refuse to run. When that path lies outside the edit scope,
-the fence's refusal reaches the model first, and it names the wrong problem: the
-kind of misreport (M333) that M981's NULL return exists to prevent. The review of
-this course measured it with a scripted cut-off reply; the measurement is recorded
+helper, so that the fence checks the same repaired tree the tool will run on. The helper
+answers two questions for its caller, and takes one parameter for each: `app`, the run's
+state, which the cut-off check above reads; and `quiet`, which says that this caller writes
+no telemetry. The fence passes the app and `quiet`, so the event is written once, by the
+executor, and the fence still makes every check the executor makes.
+
+It did not always. Until 2026-12-04 there was one parameter for both: the fence passed NULL
+for `app`, to keep the telemetry single, and with the app went the check that reads it. On a
+reply that was cut off, the fence repaired the text where it could and checked the path in
+the repaired tree, a tree the executor would then refuse to run. When that path lay outside
+the edit scope, the fence's refusal reached the model first, and it named the wrong problem:
+the kind of misreport (M333) that M981's NULL return exists to prevent. The review of this
+course measured it with a scripted cut-off reply; the measurement is recorded
 in [the course's design page](../plans/2026-11-17-ireko-the-json-course.md),
-section 4, as a defect found while writing.
+section 4, as a defect found while writing. The fix found a second case by asking what else
+reads `app` in the helper: a placeholder that jichi leaves in the history for dropped
+arguments keeps the call's path, and a model that copied one for a path outside the scope was
+told "outside --edit-scope" too. `tests/smoke/cut_reply_ending.sh` (checks 7 and 8) and
+`tests/smoke/edit_scope_arg_shapes.sh` (check 5) hold the two.
 
 > **C sidebar — who frees what.** `jc_jsonrepair` returns memory from `malloc`,
 > or NULL. The caller **owns** that memory and must give it back with `free`,
@@ -148,6 +155,8 @@ static char *pass_quotes(const char *s)
 {
     char *out;
     jc_size i;
+    jc_size o;
+    int in_str = 0;
     if (strchr(s, '"') != NULL || strchr(s, '\'') == NULL) {
         return NULL; /* ambiguous or nothing to do */
     }
@@ -155,10 +164,32 @@ static char *pass_quotes(const char *s)
     if (out == NULL) {
         return NULL;
     }
+    o = 0;
     for (i = 0; s[i] != '\0'; i++) {
-        out[i] = (s[i] == '\'') ? '"' : s[i];
+        char c = s[i];
+        if (c == '\\' && s[i + 1] != '\0') {
+            if (in_str && s[i + 1] == '\'') {
+                /* An escaped apostrophe is content: JSON has no \'
+                 * escape, so the backslash drops and the quote stays,
+                 * as content (never a delimiter). */
+                out[o++] = '\'';
+            } else {
+                /* The escape pair, verbatim: it cannot be a delimiter
+                 * and it cannot start a new escape. */
+                out[o++] = c;
+                out[o++] = s[i + 1];
+            }
+            i++;
+        } else if (c == '\'') {
+            in_str = !in_str;
+            out[o++] = '"'; /* a delimiter (opens or exits the string) */
+        } else if (c == '"') {
+            out[o++] = c; /* unreachable: the guard refuses any '"' */
+        } else {
+            out[o++] = c;
+        }
     }
-    out[i] = '\0';
+    out[o] = '\0';
     return out;
 }
 ```

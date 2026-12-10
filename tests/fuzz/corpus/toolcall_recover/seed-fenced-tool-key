@@ -1,0 +1,5 @@
+I will read it.
+```json
+{"tool": "read_file", "path": "a.c"}
+```
+Done.

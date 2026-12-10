@@ -1,0 +1,17 @@
+# words of the format the toolcall_recover target parses, one per line
+```json\n
+```
+"name"
+"arguments"
+"tool"
+"function"
+<tool_call>
+</tool_call>
+read_file
+list_files
+"path"
+{
+}
+[
+]
+:\x20

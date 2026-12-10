@@ -547,11 +547,37 @@ static void feed_event(struct jc_telemetry_summary *s, cJSON *o)
         s->history_checks++;
     } else if (strcmp(ev, "constraint") == 0) {
         s->constraints++;
+    } else if (strcmp(ev, "fence_unreadable") == 0) {
+        /* def-415: counted, and each key named once. */
+        const char *k = jc_json_get_str(o, "key", "");
+        size_t kl = strlen(k);
+        size_t used = strlen(s->fence_unreadable_keys);
+
+        s->fence_unreadable++;
+        if (kl > 0 && kl < 40 && strstr(s->fence_unreadable_keys, k) == NULL &&
+            used + kl + 3 < sizeof s->fence_unreadable_keys) {
+            if (used > 0) {
+                memcpy(s->fence_unreadable_keys + used, ", ", 2);
+                used += 2;
+            }
+            memcpy(s->fence_unreadable_keys + used, k, kl + 1);
+        }
+    } else if (strcmp(ev, "inject_unapplied") == 0) {
+        /* F38: one event per run that ended with notes it never applied. */
+        long n = jc_json_clamp_long(jc_json_get_num(o, "count", 0.0));
+
+        s->inject_unapplied_runs++;
+        if (n > 0 && n <= 1000000L) {
+            s->inject_unapplied_notes += n;
+        }
     } else if (strcmp(ev, "constraint_exempt") == 0) {
         s->constraint_exempts++;
     } else if (strcmp(ev, "args_repair") == 0) {
-        /* M167: the M148 malformed-arguments repair. Counted either way, so the
-         * success share is readable. */
+        /* M1279: the four kinds of args_repair, one total (M172):
+         * json (M148), unwrap (M172), unstring (M193),
+         * elided_placeholder (M289, always ok:false -- a refusal,
+         * unrepairable by design). The success share is repairs that
+         * succeeded over argument-repair events, counted either way. */
         s->repair_total++;
         if (jc_json_get_bool(o, "ok", 0)) {
             s->repair_ok++;
@@ -962,6 +988,24 @@ void jc_telemetry_render(const struct jc_telemetry_summary *s, struct jc_sb *out
         jc_sb_append_fmt(out,
             "Constraints: %ld inferred, %ld exempted.\n",
             s->constraints, s->constraint_exempts);
+    }
+    if (s->inject_unapplied_runs > 0) {
+        jc_sb_append_fmt(out,
+            "Operator notes not applied: %ld, in %ld run%s that ended before "
+            "the next model call. An `inject` is applied only if the run "
+            "makes another model call.\n",
+            s->inject_unapplied_notes, s->inject_unapplied_runs,
+            s->inject_unapplied_runs == 1 ? "" : "s");
+    }
+    if (s->fence_unreadable > 0) {
+        /* def-415: the count that revisits the provisional default (warn). */
+        jc_sb_append_fmt(out,
+            "Unreadable fence values: %ld (%s). Each was read as the fenced "
+            "side; `jichi doctor` shows a config key's value, and "
+            "strictness.unreadableFence sets whether a run starts on one.\n",
+            s->fence_unreadable,
+            s->fence_unreadable_keys[0] != '\0' ? s->fence_unreadable_keys
+                                                : "key not recorded");
     }
 
     /* Per-workspace breakdown (M59): shown when not already filtered to one and

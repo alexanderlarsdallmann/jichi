@@ -116,10 +116,12 @@ identity rule. The rule is `CLAUDE.md`'s "Committing" line, made mechanical by
 `src/harness/jc_hp_gateledger.c:jc_hp_gateledger_reasons`:
 
 - the author and the committer are the ledger address;
-- every `Co-Authored-By` value carries `<address>`;
+- each `Co-Authored-By` line is either Claude's with the Anthropic address (any
+  model name) or carries `<address>`, and at least one line carries `<address>`;
 - a `Jichi-Build` and a `Jichi-Model` trailer are present;
-- the `Jichi-Model` id is not a priced provider's
-  (`src/harness/jc_hp_gateledger.c:jc_hp_gateledger_is_priced`).
+- every `Jichi-Model` value begins with a prefix the host allows, the config's
+  `host.ledgerModels`
+  (`src/harness/jc_hp_gateledger.c:jc_hp_gateledger_model_allowed`).
 
 Each bad commit prints one line, `<sha8> <reasons>`. The stage ends with
 `ledger: N commit(s), B bad` and this exit:

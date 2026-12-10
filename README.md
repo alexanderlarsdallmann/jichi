@@ -5,7 +5,7 @@ standard**, for Linux/POSIX: chat with a model over an OpenAI-compatible or the
 Anthropic API, an agentic tool-use loop, retrieval, snapshots and undo, a bounded
 autonomy envelope, MCP/LSP/ACP integration, an interactive terminal UI and a
 scriptable headless mode. It is three small programs that link libcurl and the C
-library and nothing else: **`jichi`**, the agent; **`jichi-convert`**, which turns
+library and nothing else: **`jichi`**, the agent; **`jichi-convert`** (deprecated), which turns
 a Continue, opencode or Claude Code configuration into a jichi one; and
 **`jichi-harness`**, which drives long unattended runs of jichi or of another agent
 (Linux with systemd only, for now).
@@ -179,7 +179,7 @@ real and acknowledged with thanks, here and in [`CREDITS.md`](CREDITS.md) and th
 opencode, and Claude Code) configurations —
 [Migrating from Continue](#migrating-from-continue) below.
 
-Built incrementally in milestones — **1223 of them** so far — each with its design
+Built incrementally in milestones — **1295 of them** so far — each with its design
 and its failures recorded. **The documentation ships in full, on purpose** — the
 analyses, plans, dialogues and anecdotes, including every recorded failure,
 mis-diagnosis and dead end: a project that publishes only its successes teaches
@@ -197,9 +197,14 @@ bound); `make smoke` adds a python-free tier that makes `make check-target` a fu
 gate on any POSIX box; and `make ci` is the whole gate: gcc, clang and C++ builds
 and tests, AddressSanitizer + UndefinedBehaviorSanitizer, a leak check, Valgrind,
 the curl-free link, the release and 32-bit builds, the fallbacks, the fault tier,
-the smoke and e2e tiers and a mutant sweep. Green end to end at **M1212** on the
-host gate (2026-11-23, on exactly a0a8b4ae): every stage of `make ci` OK, and the
-python-free smoke tier at **578 drivers / 3,785 checks**.
+the smoke and e2e tiers and a mutant sweep. Green end to end at **M1258** on the
+record head (this drive): the unit suite at **38,601 checks / 0 failures** and the
+python-free smoke tier at **603 drivers / 4,154 checks** (keep-going in its own
+worktree of 050885106, the M1258 code head, run 0173: 603 of 603 drivers, no failed
+driver; the population is the M1257 stamp's 4,092 plus the keep-going verb's
+driver (M1258, the 603rd) and a +62 environmental delta between the two keep-going
+runs; the FAULT-gated cells that SKIP in the drive container ran green on the host
+gate's smoke at ae875131, 4,097 checks).
 
 ## Building
 
@@ -310,6 +315,9 @@ start with `--auto`. The agent's tools act on your current directory. In the TUI
 and `/title <text>` names the current one. `--no-session` disables saving.
 
 ## Migrating from Continue
+
+**Deprecated.** `jichi-convert` and `jichi setup --import` print a notice in this release and are
+removed in a later one ([docs/CONVERT.md](docs/CONVERT.md)). Set jichi up with `jichi setup`.
 
 Coming from Continue, opencode or Claude Code? `jichi setup --import <config>`
 converts a Continue or opencode config into a jichi config and its `.jichi/` tree,
@@ -461,13 +469,13 @@ is a Linux-with-systemd program for now. Start with
 
 ## Roadmap
 
-**Where we stand: latest milestone M1228.** What each milestone did, and why, is in
+**Where we stand: latest milestone M1298.** What each milestone did, and why, is in
 [`docs/ROADMAP.md`](docs/ROADMAP.md); what changed for users, version by version, is in
 [`CHANGELOG.md`](CHANGELOG.md); how the project grew, with its numbers, is in
 [`docs/PROJECT_TIMELINE.md`](docs/PROJECT_TIMELINE.md).
 
 **Releases.** The first public release, **v0.9.0**, shipped on 2026-08-27. The current
-public release is **0.15.1**. What it changed and its known issues, and what every release
+public release is **0.16.0**. What it changed and its known issues, and what every release
 before it changed, are in [`CHANGELOG.md`](CHANGELOG.md). The history of the
 public cuts, as this page told it until 2026-11-23, is in
 [`docs/MILESTONE_HIGHLIGHTS.md`](docs/MILESTONE_HIGHLIGHTS.md#releases).

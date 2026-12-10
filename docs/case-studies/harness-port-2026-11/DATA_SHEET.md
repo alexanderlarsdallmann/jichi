@@ -311,3 +311,55 @@ change again in smaller pieces.
 *Every mark is a row in [the data tables](../data/).*
 
 Across all four jichi drives, see [the overview](../JICHI_DRIVES.md).
+
+---
+
+## Final update, 2026-12-06: the drive's last numbers
+
+*Written by the lead at the drive's end (2026-12-06, after run 0206; the closing batch's gate and
+landing follow). Every number below was read from the drive's own records -- the harness's log, the
+runs' telemetry, and git -- with the fact-base scripts in
+`docs/internal/2026-11-22-drive-case-studies/harness-port-2026-11/` (their final-window outputs are
+committed beside them as `final-*.out`). The window 0097-0206 opens where the 2026-11-22 update
+ended; the drive totals are runs 0001-0206.*
+
+**The whole drive, start to end:**
+
+| | to 2026-11-22 (above) | the whole drive: wall clock to the 2026-12-06 17:24 measurement cutoff; calls and tokens counted to the last completed run, 0206 (run 0207, the records run, is not counted) |
+|---|---|---|
+| Wall clock | 402.3 h (16.76 days) | 738.3 h (30.8 days) |
+| Runs of the lead | 96 | 206 (189 ended rc 0; 17 did not) |
+| Landings on master | 30 | 61 (31 more after the 2026-11-22 row, below) |
+| Commits on master since the drive's master | 852 | 2,046 |
+| Model calls | 37,167 | 74,317 (lead 24,560 + workers 46,284 + subagents 3,473; 440 retries on top) |
+| Input tokens, newly processed | 163.9 M | 355.8 M (lead 159.1 + workers 176.7 + subagents 20.0) |
+| Output tokens | 53.0 M | 87.3 M (lead 32.9 + workers 45.6 + subagents 8.8) |
+| Input tokens served from the prompt cache | 3,731 M | 7,412 M |
+| Failed model calls / retries | 102 / 100 (measured by difference) | 447 / 440 |
+| Compactions of the lead's context | 914 (measured by difference) | 1,803 |
+| Workers dispatched | 341 (measured by difference) | 635 (332.4 worker-hours; duration median 13 min) |
+
+The last 110 runs (the final window 2026-11-22 to 2026-12-06) ran 272.8 lead-hours against 335.3 h
+of wall clock: the rest was gates and pushes; the harness log's two run gaps over five minutes in
+the window were the 3185.8-minute park (2026-11-28 13:54 to 2026-11-30 19:00, after the 11-28 model
+outage that run 0140's 147 failed calls record) and the 28.6-minute stop (12-05 19:32 to 20:01).
+
+**The 31 landings after the 2026-11-22 row.** A landing is a batch that went GREEN on `make ci`
+on its exact head and moved master, which re-pins the run's binary; the count is the number of
+*distinct re-pins* the harness log's per-run table shows in the final window (the committed
+`final-since-0097-0206.out`, "build" column: 31 new builds first seen, from 11-23 run 0101 through
+12-06 run 0206's b3f13764). The last four are the named closing batches: M1276-M1280 (9e030c1b),
+H6-ireko-4c (3faa8f52), H6-ireko-5 (e4e9b1e6) and H6-ireko-6 (b3f13764); the closing batch of 15
+commits (M1297, M1298 and the records) lands after this page. Each landing is recorded with its
+gate note in the drive's LOG, `docs/internal/drive/2026-11-05-harness-port/LOG.md` (the "GREEN and
+LANDED" entries). The gate said no 22 times in the final window (15 at `make ci`, 6 in the
+pre-gate sweep, 1 in the ledger); every red named what it failed and landed after a fix on a new
+head.
+
+**What the final window's 110 runs were.** 294 workers (85.0 worker-hours), 22,874 worker model
+calls, 345 failed calls (238 of them the gateway's HTTP errors -- the two model outages are the two
+peaks: 147 failed calls in run 0140 on 11-28 and 36 in run 0174 on 12-03), 237 parallel dispatches
+and 73 sub-agent dispatches, 132 supervisor injects and 114 host-gate notes read. The drive's last two milestones
+before the closing record were records work with no product code: M1297 (the push size check's
+0-file-version case, confirmed by effect) and M1298 (the rules home moved to AGENTS.md with a
+one-line CLAUDE.md import -- the drive's last code change, DoD item 4).

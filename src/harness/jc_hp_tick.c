@@ -140,9 +140,12 @@
 #include "jc_harness_push.h"
 #include "jc_harness_config.h"
 #include "jc_mem.h"
+#include "jc_path.h"   /* jc_self_exe: the harness's own path */
 #include "jc_snprintf.h"
 #include "jc_str.h"        /* struct jc_sb */
 #include "jc_proc.h"       /* jc_proc_capture: the page command's spawn */
+#include "jc_harness_notify.h"  /* P88: the identity check's note for the lead */
+#include "jc_utf8.h"        /* jc_utf8_trunc_len: no byte-counted cut */
 #include "jc_fcntl.h"      /* JC_O_BINARY (portability_lint 38) */
 
 #include <stdio.h>
@@ -328,6 +331,190 @@ tick_write_state(const char *path, long n)
     return 1;
 }
 
+/* ---- P88: the identity check's findings reach the lead ----------------------
+ * The push's identity check (jc_harness_push.c) names commits that do not
+ * carry the identity or the trailers. Its lines are on the push's stderr,
+ * which nobody reads while a drive runs: with main on `refuse` the lead would
+ * go on committing on a main that never leaves the host. So the tick delivers
+ * them through the path the gate's verdicts use, a note in the drive's inbox
+ * and an inject into the live run (jc_harness_notify_push; no digest line,
+ * no operator hook: those are the gate's).
+ *
+ * ONCE PER NEW SET. <pushHome>/push-identity.state holds the set that was
+ * delivered last ("main:<sha8> work:<sha8> ..."). The same set again sends
+ * nothing: the commits are still there because nobody has repaired them yet,
+ * and a note every tick would bury the inbox. A set that is gone clears the
+ * file, so the same fault later is told again.
+ *
+ * `page` gets the page's text when main was HELD BACK (dial refuse), else "".
+ * A warning (the commits were pushed) is a note marked as one, and no page:
+ * the push succeeded. */
+/* Deliver one note and record it. On success the set is written to the
+ * state file and a pending note, if any, is removed. On failure the note is
+ * KEPT in <pushHome>/push-identity.pending (its commit, its set, its text)
+ * and the state is not written. 0 = delivered.
+ *
+ * Why the pending file: in warn mode the commits ARE pushed by the tick whose
+ * note failed, so the next tick's check finds nothing to name; without the
+ * kept text the lead would never hear of them (found by cell 7 of
+ * harness_push_identity: "the next tick did not deliver the note that had
+ * failed"). */
+static int
+tick_identity_send(const char *config_path, const char *state_path,
+                   const char *pend_path, const char *sha8, const char *set,
+                   const char *text, struct jc_arena *a)
+{
+    FILE *f;
+    int nrc = jc_harness_notify_push(config_path, sha8, text, a);
+
+    if (nrc != 0) {
+        tick_refuse("the identity check's note for the lead could not be "
+                    "delivered (notify rc=%d); the push's own lines are on "
+                    "its output. Not fatal: the note is kept and tried "
+                    "again at the next tick", nrc);
+        f = fopen(pend_path, "wb");
+        if (f != NULL) {
+            fputs(sha8, f);
+            fputc('\n', f);
+            fputs(set, f);
+            fputc('\n', f);
+            fputs(text, f);
+            fclose(f);
+        }
+        return 1;
+    }
+    remove(pend_path);
+    f = fopen(state_path, "wb");
+    if (f != NULL) {
+        fputs(set, f);
+        fputc('\n', f);
+        fclose(f);
+    }
+    return 0;
+}
+
+static void
+tick_identity_deliver(const char *config_path, const char *ph, const char *br,
+                      struct jc_arena *a, int *is_new, char *page,
+                      size_t page_cap)
+{
+    const struct jc_hp_identity_report *r = jc_harness_push_identity_last();
+    char sp[TICK_PATH_CAP];
+    char pp[TICK_PATH_CAP];
+    char old[JC_HP_ID_SET];
+    struct jc_sb text;
+    FILE *f;
+    size_t n;
+
+    *is_new = 0;
+    page[0] = '\0';
+    if (jc_snprintf(sp, sizeof sp, "%s/push-identity.state", ph)
+        >= (int)sizeof sp ||
+        jc_snprintf(pp, sizeof pp, "%s/push-identity.pending", ph)
+        >= (int)sizeof pp) {
+        return;
+    }
+    /* A note an earlier tick could not deliver goes first. If it still
+     * cannot be delivered, this tick sends nothing else: one kept note at a
+     * time, and the push's own lines are on its output meanwhile. */
+    f = fopen(pp, "rb");
+    if (f != NULL) {
+        static char pend[JC_HP_ID_SET + JC_HP_ID_LINES + 4096];
+        char *l2;
+        char *l3;
+
+        n = fread(pend, 1, sizeof pend - 1, f);
+        pend[n] = '\0';
+        fclose(f);
+        l2 = strchr(pend, '\n');
+        l3 = (l2 != NULL) ? strchr(l2 + 1, '\n') : NULL;
+        if (l2 == NULL || l3 == NULL) {
+            remove(pp);   /* not a kept note: nothing to send */
+        } else {
+            *l2 = '\0';
+            *l3 = '\0';
+            if (tick_identity_send(config_path, sp, pp, pend, l2 + 1, l3 + 1,
+                                   a) != 0) {
+                return;
+            }
+        }
+    }
+    old[0] = '\0';
+    f = fopen(sp, "rb");
+    if (f != NULL) {
+        n = fread(old, 1, sizeof old - 1, f);
+        old[n] = '\0';
+        fclose(f);
+        while (n > 0 && (old[n - 1] == '\n' || old[n - 1] == '\r')) {
+            old[--n] = '\0';
+        }
+    }
+    if (r->main_bad + r->work_bad == 0) {
+        if (old[0] != '\0') {
+            f = fopen(sp, "wb");   /* the set is gone: forget it */
+            if (f != NULL) {
+                fclose(f);
+            }
+        }
+        return;
+    }
+    if (r->main_refused) {
+        jc_snprintf(page, page_cap,
+                    "jichi drive: main held back: %d commit(s); first: %.*s",
+                    r->main_bad,
+                    (int)jc_utf8_trunc_len(r->first_line, 300),
+                    r->first_line);
+    }
+    if (strcmp(old, r->set) == 0) {
+        return;   /* told already */
+    }
+    *is_new = 1;
+    jc_sb_init(&text);
+    if (r->main_refused) {
+        jc_sb_append_fmt(&text,
+            "PUSH HELD BACK: %d commit(s) that %s/main would add do not "
+            "carry the operator's identity or the three trailers. %s/main "
+            "was NOT pushed and stays on the host until they are repaired; "
+            "the rest of the push went out.\n\n", r->main_bad, br, br);
+    } else if (r->work_refused) {
+        jc_sb_append_fmt(&text,
+            "PUSH HELD BACK: %d commit(s) that the %s/work refset would add "
+            "do not carry the operator's identity or the three trailers. "
+            "The work refset was NOT pushed.\n\n", r->work_bad, br);
+    } else {
+        jc_sb_append_fmt(&text,
+            "WARNING (the commits were pushed): %d commit(s) do not carry "
+            "the operator's identity or the three trailers. The gate's "
+            "ledger will refuse them when they reach %s/main.\n\n",
+            r->main_bad + r->work_bad, br);
+    }
+    jc_sb_append(&text, "The commits, each with the ledger's reasons:\n");
+    jc_sb_append(&text, r->lines);
+    if (r->cut) {
+        jc_sb_append(&text, "(more than this note holds; the rest is in "
+                            "the host's push log)\n");
+    }
+    jc_sb_append(&text,
+        "\nWhat to do. A commit that is not pushed can still be changed.\n"
+        "- The tip: git commit --amend --trailer \"<Key>: <value>\", once "
+        "per missing trailer.\n");
+    jc_sb_append(&text,
+        "- A merge: git merge --no-commit <branch>, then git commit "
+        "--trailer \"<Key>: <value>\" ... (git merge takes no --trailer).\n"
+        "- A wrong author or committer: git commit --amend "
+        "--reset-author, with the drive's identity set.\n");
+    jc_sb_append(&text,
+        "A commit that WAS pushed is not rewritten: say so in your "
+        "check-in, and the operator decides.\n"
+        "The next push judges the commits again, and this note is not "
+        "repeated for the same commits.");
+    if (tick_identity_send(config_path, sp, pp, r->first_sha8, r->set,
+                           text.data, a) != 0) {
+        *is_new = 0;   /* kept for the next tick; the set is still untold */
+    }
+    jc_sb_free(&text);
+}
+
 /* push.log's last non-empty line, cut to 200 bytes (the reference's
  * `tail -1 push.log | cut -c1-200`, push-tick.sh L18). Reads only the tail (a
  * 256 KB bound, into the tick's arena -- the log is small in practice), so a
@@ -433,19 +620,16 @@ tick_run_page(const char *page_command, const char *msg, const char *push_log)
     jc_sb_free(&cap);
 }
 
-/* The harness's own executable path (readlink /proc/self/exe, the M1053
+/* The harness's own executable path (jc_self_exe, the M1053
  * idiom, jc_hp_records.c's self_exe): the credential.helper flag needs the
  * helper's absolute path. 1 on success, 0 on failure. */
 static int
 tick_self_exe(char *out, size_t cap)
 {
     char buf[TICK_PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -542,6 +726,8 @@ jc_harness_push_tick_run(const char *config_path, const char *positional,
     char line[TICK_PATH_CAP + 64];
     char last[TICK_PATH_CAP];
     long fails;
+    int id_new = 0;          /* P88: the identity check named a NEW set */
+    char id_page[700];       /* P88: the page's text when main was held back */
     int lock_fd;
     int save_out;
     int team_rc;
@@ -757,8 +943,8 @@ jc_harness_push_tick_run(const char *config_path, const char *positional,
             return 2;
         }
         if (!tick_self_exe(self_path, sizeof self_path)) {
-            tick_refuse("could not resolve the harness's own path (readlink "
-                        "/proc/self/exe failed); the refresh cannot name the "
+            tick_refuse("could not resolve the harness's own path (jc_self_exe "
+                        "failed); the refresh cannot name the "
                         "credential helper; the tick is refused");
             (void)dup2(save_out, 1);
             close(save_out);
@@ -872,6 +1058,12 @@ jc_harness_push_tick_run(const char *config_path, const char *positional,
      * push (the recs positional). The tick does not scan itself: it calls the
      * two entries, which carry the key/size scans and credential machinery. */
     team_rc = jc_harness_mirror_push_run(config_path, mirror, a);
+    /* P88: what the push's identity check named reaches the lead, once per
+     * new set, before the records push (the delivery's line then is not
+     * push.log's last one). Never fatal: a note that could not be written
+     * does not change the tick's rc, as a failed page does not. */
+    tick_identity_deliver(config_path, ph, cfg.drive_branch_prefix, a,
+                          &id_new, id_page, sizeof id_page);
     tick_ts(ts, sizeof ts);
     if (team_rc == 0) {
         tick_append(log_path, ts, "push: the team push landed");
@@ -920,8 +1112,8 @@ jc_harness_push_tick_run(const char *config_path, const char *positional,
             return 2;
         }
         if (!tick_self_exe(self_path, sizeof self_path)) {
-            tick_refuse("could not resolve the harness's own path (readlink "
-                        "/proc/self/exe failed); the refresh cannot name the "
+            tick_refuse("could not resolve the harness's own path (jc_self_exe "
+                        "failed); the refresh cannot name the "
                         "credential helper; the tick is refused");
             (void)dup2(save_out, 1);
             close(save_out);
@@ -1070,11 +1262,21 @@ tick_state:
         jc_snprintf(line, sizeof line, "TICK FAIL rc=%d (#%ld) | %s", rc,
                     fails, last);
         tick_append(out_path, ts, line);
-        if (fails == 1 || fails % 6 == 0) {
-            char msg[TICK_PATH_CAP + 64];
+        if (fails == 1 || fails % 6 == 0 || id_new) {
+            char msg[TICK_PATH_CAP + 800];
             tick_ts(ts, sizeof ts);
+            if (id_page[0] != '\0') {
+                /* P88: main was held back by the identity check. The page
+                 * says so and names the first commit: the operator reads
+                 * what happened without opening a log. Also on the tick
+                 * that first sees a NEW set, not only on the first failure
+                 * and every sixth. */
+                jc_snprintf(msg, sizeof msg, "%s; see %s/push.log", id_page,
+                            ph);
+            } else {
             jc_snprintf(msg, sizeof msg, "jichi drive: the host push failed "
                         "(%ld tick(s) in a row); see %s/push.log", fails, ph);
+            }
             jc_snprintf(line, sizeof line, "PAGE: %s", msg);
             tick_append(out_path, ts, line);
             if (cfg.host_page_command != NULL

@@ -181,7 +181,9 @@ static jc_status subagent_run(const cJSON *args, struct jc_tool_result *out,
     const char *agent_name = tu_arg_str(args, "agent");
     const char *skill_name = tu_arg_str(args, "skill");
     int has_arg_ro = 0;
-    int arg_ro = tu_arg_fence(args, "readonly", &has_arg_ro);
+    char bad_ro[48];
+    int arg_ro = tu_arg_fence_note(args, "readonly", &has_arg_ro, bad_ro,
+                                   sizeof bad_ro);
     const struct jc_agentdef *def = NULL;
     const struct jc_skill *sk = NULL;
     const struct jc_vec *allow_fence;
@@ -208,6 +210,13 @@ static jc_status subagent_run(const cJSON *args, struct jc_tool_result *out,
     double tok_before = 0.0;
     long calls_before = 0;
 
+    if (bad_ro[0] != '\0') {
+        /* def-415: a MODEL wrote this value, and no warning on stderr reaches
+         * a model's operator in an unattended run. The child is read-only
+         * (tu_arg_fence); the event is what can be counted. No level: the
+         * strictness key is about the configuration's values. */
+        jc_app_telem_fence_unreadable(app, "readonly", bad_ro, "tool_arg", "");
+    }
     if (!jc_subagent_can_spawn(app->agent_depth,
                                app->config.max_subagent_depth)) {
         tu_err(out, "error: sub-agent depth limit reached");

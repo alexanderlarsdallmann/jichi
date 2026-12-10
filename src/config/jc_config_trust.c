@@ -56,6 +56,8 @@ static const struct key_class CLASSES[] = {
     { "budgetPanel",          JC_CFGTRUST_SAFE,   NK_NONE,   "set the budget panel" },
     { "budgetPanelEvery",     JC_CFGTRUST_SAFE,   NK_NONE,   "set the budget panel's cadence" },
     { "caBundle",             JC_CFGTRUST_GATED,  NK_NONE,   "name the CA-bundle file TLS trusts -- a path of the config's choosing that repoints the trust anchors (PEER/HOST verification stay on, but the file decides what is trusted)" },
+    { "commitTrailers",       JC_CFGTRUST_GATED,  NK_NONE,   "add these trailer lines to every commit the git_commit tool makes" },
+    { "commitTrailersUnique", JC_CFGTRUST_GATED,  NK_NONE,   "add these trailer lines to every commit the git_commit tool makes, each as the only line of its key" },
     { "configEditable",       JC_CFGTRUST_NARROW, NK_OFF,    "let the agent edit the configuration" },
     { "constraintsAutoAdopt", JC_CFGTRUST_NARROW, NK_ON,     "stop reading rules out of an --auto request" },
     { "contextLimit",         JC_CFGTRUST_SAFE,   NK_NONE,   "set the context limit" },
@@ -389,6 +391,8 @@ void jc_cfgtrust_describe(const char *key, const cJSON *val, char *out,
         jc_snprintf(out, cap, "%s: %s: %s", key, k != NULL ? k->what : "set it",
                     d[0] != '\0' ? d : "(see the file)");
     } else if ((strcmp(key, "instructions") == 0 ||
+                strcmp(key, "commitTrailers") == 0 ||        /* P89: the lines */
+                strcmp(key, "commitTrailersUnique") == 0 ||  /* word for word  */
                 strcmp(key, "referenceRoots") == 0 ||
                 strcmp(key, "editScope") == 0 ||
                 strcmp(key, "privilegedCommandsAllow") == 0 ||
@@ -432,7 +436,17 @@ static void push_line(struct jc_vec *v, struct jc_arena *a, const char *s)
 }
 
 /* Unlink `it` from `obj` without trusting `prev` links: our cJSON's first
- * child's prev is not maintained, so the predecessor is found by walking. */
+ * child's prev is not maintained, so the predecessor is found by walking.
+ *
+ * The object's cached `tail` goes back to the predecessor when `it` was the
+ * last member (to NULL when it was the only one). The JSON layer appends at
+ * `tail`, and its guard cannot tell a member that LEFT the list from a
+ * healthy last member: both have `next == NULL`. Until 2026-12-04 this
+ * function left the cache on `it`; the filter below then deletes `it` or
+ * moves it into the parked set, so the next append to `obj` would have gone
+ * behind freed memory or into the other object. Nothing appended to a
+ * filtered object, so nothing went wrong; tests/test_config_trust.c
+ * (test_filter_tail) holds it for the day something does. */
 static void detach(cJSON *obj, cJSON *it)
 {
     cJSON *p = obj->child;
@@ -451,6 +465,9 @@ static void detach(cJSON *obj, cJSON *it)
     }
     if (it->next != NULL) {
         it->next->prev = before;
+    }
+    if (obj->tail == it) {
+        obj->tail = before;
     }
     it->next = NULL;
     it->prev = NULL;

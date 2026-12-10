@@ -90,18 +90,27 @@ run_driver() {
     fi
     echo "e2e: $_t FAILED (in suite)" >&2
     sed 's/^/    | /' "$_log" >&2
+    # M1235: capture the first FAIL: line BEFORE the log is rm'd, for the
+    # gate-readable summary below (the note names the stage; the driver name
+    # and label must travel with it too).
+    _first=$(grep -m1 '^FAIL:' "$_log" | cut -c1-120)
     rm -f "$_log"
     echo "e2e: retrying $_t standalone to classify the failure..." >&2
     _log2=$(mktemp "${TMPDIR:-/tmp}/jichi_e2e_$_t.XXXXXX")
     if timeout "$_limit" python3 -u "$here/$_t.py" >"$_log2" 2>&1; then
+        _cls="IN-SUITE-ONLY"
         echo "e2e: $_t PASSES standalone -> IN-SUITE-ONLY failure. The driver is" >&2
         echo "     not obviously broken; suspect cross-driver load/resource" >&2
         echo "     effects. See docs/analysis/2026-07-29-tool-arena.md." >&2
     else
+        _cls="ALSO-STANDALONE"
         echo "e2e: $_t ALSO fails standalone -> a real defect, not a suite effect:" >&2
         sed 's/^/    | /' "$_log2" >&2
     fi
     rm -f "$_log2"
+    # M1235: the gate-readable summary (matches the gate's ^not ok anchor), so
+    # the RED note names the driver and the M201 label, not just the stage.
+    echo "not ok e2e: $_t FAILED -- ${_cls}; first: ${_first:-<none>}" >&2
     return 1
 }
 
@@ -135,7 +144,11 @@ run_driver stress 60 || exit 1
 # a longer wrapper (it restarts the bridge against a slow model).
 echo "--- e2e: web_bridge"
 timeout 180 python3 "$here/web_bridge.py" \
-    || { echo "e2e: web_bridge FAILED" >&2; exit 1; }
+    || { echo "e2e: web_bridge FAILED" >&2
+         # M1235: web_bridge is the one driver called outside run_driver (no
+         # standalone retry), so "direct" names that in the gate-readable line.
+         echo "not ok e2e: web_bridge FAILED -- direct" >&2
+         exit 1; }
 
 if [ -n "$JC_E2E_MODEL" ]; then
     # The live-model check needs a config that can actually reach a model, not

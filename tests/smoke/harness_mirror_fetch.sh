@@ -96,7 +96,7 @@ command -v git >/dev/null 2>&1 || t_skip "git not available"
 # control tooth; cell 14 is the behavioural GIT_CONFIG isolation cell
 # (supervisor 01:17 item 1); cell 15 is the canary-leak assertion (item 3).
 # So the plan is 15 results.
-t_plan 15
+t_plan 25
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -731,7 +731,14 @@ for _w8f in "$tmp/binv" \
             "$tmp/f5" "$tmp/f5.err" "$tmp/f6" "$tmp/f6.err" \
             "$tmp/f7" "$tmp/f7.err" "$tmp/f8" "$tmp/f8.err" \
             "$tmp/f9" "$tmp/f9.err" "$tmp/f12" "$tmp/f12.err" \
-            "$tmp/f14" "$tmp/f14.err" "$_w8dump" "$_w8argv"; do
+            "$tmp/f14" "$tmp/f14.err" "$_w8dump" "$_w8argv" \
+            "$tmp/f17" "$tmp/f17.err" "$tmp/f17b" "$tmp/f17b.err" \
+            "$tmp/f18" "$tmp/f18.err" "$tmp/f19" "$tmp/f19.err" \
+            "$tmp/f20" "$tmp/f20.err" "$tmp/f21" "$tmp/f21.err" \
+            "$tmp/f22" "$tmp/f22.err" "$tmp/f23" "$tmp/f23.err" \
+            "$tmp/f24" "$tmp/f24.err" "$tmp/f25a" "$tmp/f25a.err" \
+            "$tmp/f25b" "$tmp/f25b.err" \
+            "$tmp/rseed" "$tmp/rseed.err" "$tmp/ri" "$tmp/ri.err"; do
     [ -f "$_w8f" ] || continue
     if "$G" -F -e 'CANARY-TOKEN-DO-NOT-PRINT' -e "$_kc" "$_w8f" >/dev/null 2>&1; then
         _w8leaked="$_w8leaked $_w8f"
@@ -741,6 +748,440 @@ if [ -n "$_w8leaked" ]; then
     t_fail "15: W8-canary-leak a rehearsal canary appeared in a real driver capture -- the token canary (CANARY-TOKEN-DO-NOT-PRINT) or the model-key canary ($_kc) leaked into:$_w8leaked"
 else
     t_ok "15: W8-canary-leak neither the token canary (CANARY-TOKEN-DO-NOT-PRINT, $tmp/tokfile) nor the model-key canary ($_kc, $tmp/kreal) appears in ANY real capture the driver produced -- the f*/i*/binv stdout+stderr, or the cell-12 git wrapper's env/argv dumps (the secret files themselves are excluded; the M1055 side of W8, M1056 holds it for the push)"
+fi
+
+# --- M1287: the identity check at the team->mirror fetch (R1-R7) -------------
+# The card [229] dial host.mirrorIdentity: off (default, byte-for-byte today),
+# warn, refuse. With it on, the fetch forces main into a quarantine ref
+# (B1), fast-forward tests it (B2), judges `incoming ^main` with the ledger's
+# own rule (B3, jc_hp_gateledger_judge_list), refuses (main held) or warns
+# (main moved, B4), and sends a note to the lead ONCE PER NEW SET (B5, the
+# tick's state-file idiom, <D>/mirror-identity.state). R4 is the regression
+# guard: with the dial off the fetch is byte-for-byte today's.
+#
+# A FRESH rehearsal dir so the R-cells are self-contained and do not depend
+# on the state cells 1-14 left in $dir. The ledger's address is the FIXTURE's
+# commit identity, so an unstamped commit is bad for its MISSING TRAILERS
+# ONLY (the author matches -- the realistic operator case), and a rebase
+# --exec that adds the three trailers makes it good (R2).
+R_DIR="$tmp/rdir"
+R_MIRROR="$R_DIR/mirror.git"
+R_TEAM="$R_DIR/team"
+R_ADDR="harness-smoke@example.com"
+# The ledger checks the commit's AUTHOR (and committer) address against
+# ledgerAddress, so the R fixtures must take their identity from the env, not
+# from any ambient GIT_AUTHOR_*/GIT_COMMITTER_* the operator's shell exports
+# (those OVERRIDE the -c user.* flags -- the measured failure). Pin them to
+# the fixture identity for the R cells (the harness's own git children do not
+# create commits, so the vars are inert to them; the driver's later git
+# children -- none, the R cells are last -- would see them).
+export GIT_AUTHOR_NAME="Harness Smoke" GIT_AUTHOR_EMAIL="$R_ADDR"
+export GIT_COMMITTER_NAME="Harness Smoke" GIT_COMMITTER_EMAIL="$R_ADDR"
+cat > "$tmp/rcfg.json" <<EOF
+{"dir":"$R_DIR",
+"drive":{"branchPrefix":"$BR","gitName":"Harness Smoke","gitEmail":"$R_ADDR"},
+"modelKeyFile":"$tmp/kreal","gitTokenFile":"$tmp/tokfile",
+"host":{"ledgerAddress":"$R_ADDR","ledgerModels":["jlu/"]}}
+EOF
+"$HBIN" init --config "$tmp/rcfg.json" rehearsal "$R_DIR" --from "$src" \
+    --jichi-bin "$tmp/jichi" < /dev/null > "$tmp/ri" 2> "$tmp/ri.err"
+if [ $? -ne 0 ]; then
+    t_fail "16: R fixture init (rdir) failed: $(tr '\n' ' ' < "$tmp/ri.err" | head_bytes 200)"
+    t_fail "16: R fixture init report"
+    t_fail "16: R fixture init stored"
+    t_fail "16: R fixture init mirror"
+    t_fail "16: R fixture init transport"
+    t_fail "16: R fixture init config"
+    t_fail "16: R fixture init stored-missing"
+    t_fail "16: R fixture init alternates"
+    t_fail "16: R fixture init hooks"
+    t_fail "16: R fixture init nonbare"
+    t_fail "16: R fixture init kept"
+    t_fail "16: R fixture init env"
+    t_done
+fi
+[ -f "$R_DIR/mirror.git-config.harness-copy" ] || cp "$R_MIRROR/config" "$R_DIR/mirror.git-config.harness-copy"
+# The mirror's main at rest (the plan commit the team was switched to).
+R_M0=$(git -C "$R_TEAM" rev-parse "refs/heads/$BR/main" 2>/dev/null)
+# The seed off-fetch: put the mirror's main in step with the team's, so
+# R1-R3 have a known "before" tip. (Also the B6 first-fetch arm: on a fresh
+# mirror the incoming ref moves main unconditionally, no judgement.)
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/rseed" 2> "$tmp/rseed.err"
+_R_SEED_RC=$?
+if [ "$_R_SEED_RC" -ne 0 ]; then
+    t_fail "16: R fixture the seed off-fetch exited $_R_SEED_RC (want 0): $(tr '\n' ' ' < "$tmp/rseed.err" | head_bytes 200)"
+    t_fail "16: R fixture init report"
+    t_fail "16: R fixture init stored"
+    t_fail "16: R fixture init mirror"
+    t_fail "16: R fixture init transport"
+    t_fail "16: R fixture init config"
+    t_fail "16: R fixture init stored-missing"
+    t_fail "16: R fixture init alternates"
+    t_fail "16: R fixture init hooks"
+    t_fail "16: R fixture init nonbare"
+    t_fail "16: R fixture init kept"
+    t_fail "16: R fixture init env"
+    t_done
+fi
+if [ -z "$R_M0" ]; then
+    t_fail "16: R fixture the team clone has no $BR/main after init"
+    t_fail "16: R fixture init report"
+    t_fail "16: R fixture init stored"
+    t_fail "16: R fixture init mirror"
+    t_fail "16: R fixture init transport"
+    t_fail "16: R fixture init config"
+    t_fail "16: R fixture init stored-missing"
+    t_fail "16: R fixture init alternates"
+    t_fail "16: R fixture init hooks"
+    t_fail "16: R fixture init nonbare"
+    t_fail "16: R fixture init kept"
+    t_fail "16: R fixture init env"
+    t_done
+fi
+_R_M16=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main" 2>/dev/null)
+if [ -z "$_R_M16" ] || [ "$_R_M16" != "$(git -C "$R_TEAM" rev-parse --short "$BR/main")" ]; then
+    t_fail "16: R fixture the seed off-fetch did not bring the mirror's main in step with the team's (mirror '${_R_M16:-absent}' vs team '$(git -C "$R_TEAM" rev-parse --short "$BR/main")') -- the first-fetch arm (B6) must move main unconditionally"
+else
+    t_ok "16: R fixture a fresh rehearsal (rdir) is laid out, its mirror seeded by the off-fetch (B6 first fetch: main=$_R_M16, in step with the team), and the ledger's address is the fixture's commit identity (an unstamped commit is bad for its missing trailers only)"
+fi
+# r_reset: put the mirror's main and the team's main back on R_M0, drop the
+# note + state + pending, and add ONE unstamped commit (author = the fixture
+# identity = the ledger's address, so it is bad for its missing trailers
+# only). Echoes the new team tip on stdout. (No quarantine-ref delete here:
+# the dial-on fetches clean up after themselves, and a stale quarantine ref
+# is inert to a dial-OFF fetch -- R4 asserts that, not the ref's absence.)
+r_reset() {
+    git -C "$R_MIRROR" update-ref "refs/heads/$BR/main" "$R_M0"
+    git -C "$R_TEAM" update-ref "refs/heads/$BR/main" "$R_M0"
+    rm -f "$R_DIR/inbox/"*.md "$R_DIR/mirror-identity.state" "$R_DIR/mirror-identity.pending"
+    git -C "$R_TEAM" -c user.name="Harness Smoke" -c user.email="$R_ADDR" \
+        commit -q --allow-empty -m "R: an unstamped commit"
+    git -C "$R_TEAM" rev-parse "refs/heads/$BR/main"
+}
+# r_dial: write rcfg.json's host block with the given mirrorIdentity word
+# (and, when $2 is non-empty, a ledgerAccept pointing at that file).
+r_dial() {
+    _mi="$1"; _acc="${2-}"
+    if [ -n "$_acc" ]; then
+        cat > "$tmp/rcfg.json" <<EOF
+{"dir":"$R_DIR",
+"drive":{"branchPrefix":"$BR","gitName":"Harness Smoke","gitEmail":"$R_ADDR"},
+"modelKeyFile":"$tmp/kreal","gitTokenFile":"$tmp/tokfile",
+"host":{"ledgerAddress":"$R_ADDR","ledgerModels":["jlu/"],"mirrorIdentity":"$_mi","ledgerAccept":"$_acc"}}
+EOF
+    else
+        cat > "$tmp/rcfg.json" <<EOF
+{"dir":"$R_DIR",
+"drive":{"branchPrefix":"$BR","gitName":"Harness Smoke","gitEmail":"$R_ADDR"},
+"modelKeyFile":"$tmp/kreal","gitTokenFile":"$tmp/tokfile",
+"host":{"ledgerAddress":"$R_ADDR","ledgerModels":["jlu/"],"mirrorIdentity":"$_mi"}}
+EOF
+    fi
+}
+r_notes() { ls "$R_DIR/inbox/"*.md 2>/dev/null | wc -l | tr -d ' '; }
+
+# --- 17: R1 (refuse) -- a bad commit does NOT reach the mirror ---------------
+r_dial refuse
+_R_U1=$(r_reset)
+_R_M1_BEFORE=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f17" 2> "$tmp/f17.err"
+_R1_RC=$?
+_R_M1_AFTER=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+_R1_NOTE1=$(r_notes)
+# A second fetch of the SAME set: the note is not repeated (once per new set).
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f17b" 2> "$tmp/f17b.err"
+_R1_NOTE2=$(r_notes)
+if [ "$_R1_RC" -ne 1 ]; then
+    t_fail "17: R1 the refuse fetch exited $_R1_RC (want 1, the set is held) -- on the UNFIXED tree the dial does not exist so the unstamped commit MOVES main (rc 0): $(tr '\n' ' ' < "$tmp/f17.err" | head_bytes 200)"
+elif [ "$_R_M1_BEFORE" != "$_R_M1_AFTER" ]; then
+    t_fail "17: R1 the BAD commit reached the mirror's main ($_R_M1_BEFORE -> $_R_M1_AFTER) -- refuse must leave main UNCHANGED (the commit stays on the team clone)"
+elif [ "$_R_M1_AFTER" = "$(git -C "$R_TEAM" rev-parse --short "$BR/main")" ]; then
+    t_fail "17: R1 the mirror's main equals the team's tip (the unstamped commit was carried) -- it must not"
+elif ! "$G" -qiE "held" "$tmp/f17" "$tmp/f17.err"; then
+    t_fail "17: R1 the hold is not a report line naming the held set: $(tr '\n' ' ' < "$tmp/f17" "$tmp/f17.err" | head_bytes 200)"
+elif [ "$_R1_NOTE1" -ne 1 ]; then
+    t_fail "17: R1 the note was written $_R1_NOTE1 time(s), want 1 (one note per new set): $(ls "$R_DIR/inbox/" 2>/dev/null | tr '\n' ' ')"
+elif [ "$_R1_NOTE2" -ne 1 ]; then
+    t_fail "17: R1 the SECOND fetch of the same set wrote another note (now $_R1_NOTE2) -- a note goes out ONCE per new set (the tick's state file)"
+else
+    t_ok "17: R1 (refuse) the unstamped commit is HELD -- the mirror's main is UNCHANGED ($_R_M1_BEFORE; the team's tip is NOT carried), a hold line names the set, the note is written ONCE ($_R1_NOTE1), and a second fetch of the same set writes NO second note ($_R1_NOTE2)"
+fi
+
+# --- 18: R2 -- after the team stamps the commit, the mirror's main MOVES ----
+# Same fixture as R1 (the mirror's main is still held at R_M0; the team's tip
+# is the unstamped commit). Stamp it in the team clone with rebase --exec
+# (the three trailers; safe because nothing has left it): the commit becomes
+# good, and the next refuse fetch fast-forwards the mirror's main to it.
+r_dial refuse
+# The team's tip is R1's unstamped commit; stamp it (author already matches;
+# rebase --exec appends the three trailers). Empty commits need --allow-empty
+# on the amend.
+git -C "$R_TEAM" checkout -q "$BR/main"
+_R_STAMP_BEFORE=$(git -C "$R_TEAM" rev-parse "refs/heads/$BR/main")
+git -C "$R_TEAM" -c core.hooksPath=/dev/null rebase --exec \
+    "git commit --amend --no-edit --allow-empty --trailer 'Co-Authored-By: Operator <$R_ADDR>' --trailer 'Jichi-Build: 6a58e5bb' --trailer 'Jichi-Model: jlu/qwen3.8-27b-fast'" \
+    "$R_M0" "$BR/main" < /dev/null > "$tmp/r18reb" 2>&1
+_R18_REB_RC=$?
+_R_STAMP_AFTER=$(git -C "$R_TEAM" rev-parse "refs/heads/$BR/main" 2>/dev/null)
+# Clear the note/state so a fresh set is told once (the stamped set differs
+# from R1's held set).
+rm -f "$R_DIR/inbox/"*.md "$R_DIR/mirror-identity.state" "$R_DIR/mirror-identity.pending"
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f18" 2> "$tmp/f18.err"
+_R18_RC=$?
+_R_M18_AFTER=$(git -C "$R_MIRROR" rev-parse "refs/heads/$BR/main")
+if [ "$_R18_REB_RC" -ne 0 ]; then
+    t_fail "18: R2 the team's rebase --exec (the stamp) failed (rc $_R18_REB_RC) -- the fixture could not repair the commit: $(tr '\n' ' ' < "$tmp/r18reb" | head_bytes 200)"
+elif [ -z "$_R_STAMP_AFTER" ] || [ "$_R_STAMP_AFTER" = "$_R_STAMP_BEFORE" ]; then
+    t_fail "18: R2 the stamp did not rewrite the commit (team tip $_R_STAMP_BEFORE -> '${_R_STAMP_AFTER:-gone}')"
+elif [ "$_R18_RC" -ne 0 ]; then
+    t_fail "18: R2 the fetch after the stamp exited $_R18_RC (want 0, the repaired set is taken) -- the stamp did not make the commit good: $(tr '\n' ' ' < "$tmp/f18.err" | head_bytes 200)"
+elif [ "$_R_M18_AFTER" != "$_R_STAMP_AFTER" ]; then
+    t_fail "18: R2 the mirror's main did not fast-forward to the stamped tip (mirror '$(git -C "$R_MIRROR" rev-parse --short "$BR/main")' vs stamped '${_R_STAMP_AFTER}') -- a repaired set must move main"
+else
+    t_ok "18: R2 after the team stamps the commit (rebase --exec adds the three trailers), the mirror's main MOVES to the stamped tip ($(git -C "$R_MIRROR" rev-parse --short "$BR/main")) -- the repaired set is a fast-forward and is taken"
+fi
+
+# --- 19: R3 (warn) -- main MOVES, the line is a warning (not a hold) --------
+r_dial warn
+_R_U3=$(r_reset)
+_R_M3_BEFORE=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f19" 2> "$tmp/f19.err"
+_R19_RC=$?
+_R_M3_AFTER=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+if [ "$_R19_RC" -ne 0 ]; then
+    t_fail "19: R3 the warn fetch exited $_R19_RC (want 0, warn takes the set): $(tr '\n' ' ' < "$tmp/f19.err" | head_bytes 200)"
+elif [ "$_R_M3_BEFORE" = "$_R_M3_AFTER" ]; then
+    t_fail "19: R3 the mirror's main did not move ($_R_M3_BEFORE) -- warn takes the set (main moves)"
+elif [ "$_R_M3_AFTER" != "$(git -C "$R_TEAM" rev-parse --short "$BR/main")" ]; then
+    t_fail "19: R3 the mirror's main did not reach the team's tip ($_R_M3_AFTER) -- warn must carry it"
+elif ! "$G" -qiE "warning" "$tmp/f19" "$tmp/f19.err"; then
+    t_fail "19: R3 the warning line is missing (the set is taken, named as a WARNING, not a hold): $(tr '\n' ' ' < "$tmp/f19" | head_bytes 200)"
+elif "$G" -qiE "held" "$tmp/f19" "$tmp/f19.err"; then
+    t_fail "19: R3 the output names a HOLD -- warn must mark it a warning, not a hold"
+else
+    t_ok "19: R3 (warn) the unstamped commit's set MOVES the mirror's main ($_R_M3_BEFORE -> $_R_M3_AFTER) and is printed as a WARNING (not a hold)"
+fi
+
+# --- 20: R4 (off, the regression guard) -- today's behaviour byte for byte ---
+# No mirrorIdentity (absent = off). The unstamped commit MOVES main exactly as
+# it does today: no quarantine ref, no hold line, no note.
+cat > "$tmp/rcfg.json" <<EOF
+{"dir":"$R_DIR",
+"drive":{"branchPrefix":"$BR","gitName":"Harness Smoke","gitEmail":"$R_ADDR"},
+"modelKeyFile":"$tmp/kreal","gitTokenFile":"$tmp/tokfile"}
+EOF
+_R_U4=$(r_reset)
+_R_M4_BEFORE=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f20" 2> "$tmp/f20.err"
+_R20_RC=$?
+_R_M4_AFTER=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+_R_Q4=$(git -C "$R_MIRROR" rev-parse -q --verify "refs/jichi/incoming/$BR/main" 2>/dev/null)
+_R_N4=$(r_notes)
+if [ "$_R20_RC" -ne 0 ]; then
+    t_fail "20: R4 the off-fetch exited $_R20_RC (want 0) -- the dial-off path must be today's fetch: $(tr '\n' ' ' < "$tmp/f20.err" | head_bytes 200)"
+elif [ "$_R_M4_BEFORE" = "$_R_M4_AFTER" ]; then
+    t_fail "20: R4 the unstamped commit did NOT move main ($_R_M4_BEFORE) -- with the dial off the fetch is today's behaviour (a bad commit reaches main, as it does today)"
+elif [ "$_R_M4_AFTER" != "$(git -C "$R_TEAM" rev-parse --short "$BR/main")" ]; then
+    t_fail "20: R4 the mirror's main did not reach the team's tip ($_R_M4_AFTER) -- off must carry the commit like today"
+elif [ -n "$_R_Q4" ]; then
+    t_fail "20: R4 a quarantine ref exists ($_R_Q4) -- the dial-off path must NOT fetch into refs/jichi/incoming (today's refset is unchanged)"
+elif "$G" -qiE "identity|held|warning" "$tmp/f20" "$tmp/f20.err"; then
+    t_fail "20: R4 the off-fetch printed an identity/hold/warning line -- today's fetch prints none: $(tr '\n' ' ' < "$tmp/f20" | head_bytes 200)"
+elif [ "$_R_N4" -ne 0 ]; then
+    t_fail "20: R4 a note was written ($_R_N4) -- the dial-off path sends NO note"
+else
+    t_ok "20: R4 (off, the regression guard) with no mirrorIdentity the unstamped commit MOVES the mirror's main ($_R_M4_BEFORE -> $_R_M4_AFTER, today's behaviour), with NO quarantine ref, NO identity/hold line, and NO note -- the default is byte-for-byte today's"
+fi
+
+# --- 21: R5 (accept) -- an accepted id in ledger-accept moves main ---------
+# The unstamped commit's FULL id is in the accept list (with a reason), so the
+# ledger-accept exemption (DD11, the gate/push's) applies: the set is good,
+# main moves, and no bad/hold line is printed.
+r_reset > "$tmp/r5u" 2>/dev/null
+_R_U5=$(cat "$tmp/r5u")
+printf '%s the operator own rehearsal commit (ledger-accept test entry)\n' "$_R_U5" > "$R_DIR/ledger-accept"
+r_dial refuse "$R_DIR/ledger-accept"
+_R_M5_BEFORE=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f21" 2> "$tmp/f21.err"
+_R21_RC=$?
+_R_M5_AFTER=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+if [ "$_R21_RC" -ne 0 ]; then
+    t_fail "21: R5 the accept fetch exited $_R21_RC (want 0, the accepted set is taken) -- the ledger-accept exemption did not apply: $(tr '\n' ' ' < "$tmp/f21.err" | head_bytes 200)"
+elif [ "$_R_M5_BEFORE" = "$_R_M5_AFTER" ]; then
+    t_fail "21: R5 the mirror's main did not move ($_R_M5_BEFORE) -- an accepted commit must move main (the accept list exempts it, as the gate/push do)"
+elif [ "$_R_M5_AFTER" != "$(git -C "$R_TEAM" rev-parse --short "$BR/main")" ]; then
+    t_fail "21: R5 the mirror's main did not reach the accepted tip ($_R_M5_AFTER)"
+elif "$G" -qiE "held" "$tmp/f21" "$tmp/f21.err"; then
+    t_fail "21: R5 the accepted set printed a HOLD line -- an accepted commit is not bad: $(tr '\n' ' ' < "$tmp/f21" | head_bytes 200)"
+else
+    t_ok "21: R5 (accept) an accepted id in host.ledgerAccept moves the mirror's main ($_R_M5_BEFORE -> $_R_M5_AFTER) with no bad/hold line -- the ledger-accept exemption applies, as the gate/push's do"
+fi
+
+# --- 22: R6 -- the work refset is fetched in EVERY case (no-`+` kept) -------
+# With the dial refuse (the quarantine fetch active), a NEW $BR/work ref must
+# still land in the mirror (the quarantine fetch keeps the work refspec
+# no-`+`, unchanged). The main refspec is the forced quarantine one; the work
+# refspec is untouched.
+r_dial refuse
+_R_U6=$(r_reset)
+git -C "$R_TEAM" branch -q "$BR/work/r6" "$BR/main"
+git -C "$R_MIRROR" update-ref -d "refs/heads/$BR/work/r6" 2>/dev/null
+_R_W6_TEAM=$(git -C "$R_TEAM" rev-parse --short "refs/heads/$BR/work/r6")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f22" 2> "$tmp/f22.err"
+# (rc is 1, the set is held -- the work refset must still be fetched.)
+_R_W6_MIRROR=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/work/r6" 2>/dev/null)
+if [ -z "$_R_W6_MIRROR" ] || [ "$_R_W6_MIRROR" != "$_R_W6_TEAM" ]; then
+    t_fail "22: R6 the work refset was NOT fetched under the quarantine fetch (mirror work/r6='${_R_W6_MIRROR:-absent}', team '$_R_W6_TEAM') -- the quarantine fetch must keep the work refspec no-plus, unchanged: $(tr '\n' ' ' < "$tmp/f22.err" | head_bytes 200)"
+else
+    t_ok "22: R6 the work refset is still fetched under the quarantine fetch (work/r6=$_R_W6_MIRROR reached the mirror while main was held) -- the work refspec keeps its no-plus refspec, unchanged"
+fi
+
+# --- 23: R7 (non-FF) -- incoming not a descendant: today's line, main kept ---
+# Make the incoming $BR/main a SIBLING of the mirror's main (a rewrite): the
+# fast-forward test fails, so it is today's non-fast-forward -- today's line
+# byte for byte, main untouched, and NO judgement (the set that would be
+# judged is not a fast-forward set).
+r_dial refuse
+_R_U7=$(r_reset)
+_R7_MTREE=$(git -C "$R_MIRROR" rev-parse "$R_M0^{tree}" 2>/dev/null)
+if [ -n "$_R7_MTREE" ]; then
+    _R7_MCHILD=$(git -C "$R_MIRROR" -c user.name="Harness Smoke" -c user.email="$R_ADDR" \
+        commit-tree "$_R7_MTREE" -p "$R_M0" -m "R7: a divergent mirror tip")
+    git -C "$R_MIRROR" update-ref "refs/heads/$BR/main" "$_R7_MCHILD"
+fi
+_R_M7_BEFORE=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f23" 2> "$tmp/f23.err"
+_R23_RC=$?
+_R_M7_AFTER=$(git -C "$R_MIRROR" rev-parse --short "refs/heads/$BR/main")
+if [ "$_R23_RC" -ne 0 ]; then
+    t_fail "23: R7 the non-FF fetch exited $_R23_RC (want 0, the non-FF is TOLERATED as a report line, as today) -- a rejected non-FF main must not fail the command: $(tr '\n' ' ' < "$tmp/f23.err" | head_bytes 200)"
+elif [ "$_R_M7_BEFORE" != "$_R_M7_AFTER" ]; then
+    t_fail "23: R7 the mirror's main MOVED on a non-FF ($_R_M7_BEFORE -> $_R_M7_AFTER) -- a rewrite must not be carried (the refset has no \`+\`)"
+elif ! "$G" -qF 'the fetch of the team'"'"'s branches: a ref was not carried over (non-fast-forward, refused -- the refset has no `+`)' "$tmp/f23" "$tmp/f23.err"; then
+    t_fail "23: R7 today's non-FF line is missing or not byte-for-byte: $(tr '\n' ' ' < "$tmp/f23" | head_bytes 200)"
+elif "$G" -qiE "identity|held|warning" "$tmp/f23" "$tmp/f23.err"; then
+    t_fail "23: R7 a judgement ran on a non-FF (an identity/hold line) -- the non-FF arm must judge NOTHING: $(tr '\n' ' ' < "$tmp/f23" | head_bytes 200)"
+else
+    t_ok "23: R7 (non-FF) an incoming $BR/main that is not a descendant of the mirror's main prints today's non-FF line byte for byte, leaves main UNCHANGED ($_R_M7_BEFORE), and judges nothing"
+fi
+
+# --- M1287-b: the two review defects of M1287 (the read-only review of the
+# committed identity check) -- cells 24 (the n_bad double count) and 25 (the
+# failed-note re-delivery's swapped arguments).
+#
+# 24 pins the SUMMARY count: the held-set summary line must name the number
+# of bad commits it is holding -- for EXACTLY ONE unstamped commit, the line
+# must say "1 commit(s)". On the pre-fix head mid_judge passes &n_bad into
+# jc_hp_gateledger_judge_list (which ADDS the bad count to it) and then
+# RE-COUNTS the non-accepted lines of the output and adds it AGAIN, so the
+# same one commit was printed as "2 commit(s)" (grep -F "2 commit(s)" was the
+# red line on the unfixed head).
+# 25 pins the RE-DELIVERY: a note the first fetch could not deliver is kept in
+# <dir>/mirror-identity.pending and retried on the next fetch. The delivery
+# failure is forced by the ACTUAL code path of jc_harness_notify: notify's
+# inbox is <dir>/inbox, and when that path is a REGULAR FILE its mkdir is a
+# no-op (jc_mkdir_p never refuses) but the note write fails
+# (fopen(<file>/<note>.md, "wb") is ENOTDIR) -> notify rc 2, the pending file
+# kept. The retry (the file swapped for a real directory) must deliver the
+# ORIGINAL note: the inbox holds EXACTLY ONE note for the set, its BODY is
+# the note's text (not the set's sha), and the state file holds the SET
+# (the full 40-char tip -- the once-per-set dedup keys on it). On the pre-fix
+# head the retry passed the SET as the text and wrote the BODY to the state
+# file, so the next fetch would send a SECOND note for the same set.
+# --- 24: R8 (D1) -- the summary counts the bad commits ONCE ---------------
+r_dial refuse
+_R_U24=$(r_reset)
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f24" 2> "$tmp/f24.err"
+_R24_RC=$?
+if [ "$_R24_RC" -ne 1 ]; then
+    t_fail "24: R8 the refuse fetch exited $_R24_RC (want 1, the single unstamped commit is held): $(tr '\n' ' ' < "$tmp/f24.err" | head_bytes 200)"
+elif ! "$G" -qiE "held" "$tmp/f24" "$tmp/f24.err"; then
+    t_fail "24: R8 the hold is not a report line naming the held set: $(tr '\n' ' ' < "$tmp/f24" "$tmp/f24.err" | head_bytes 200)"
+elif "$G" -qF "2 commit(s)" "$tmp/f24" "$tmp/f24.err"; then
+    t_fail "24: R8 the summary line counts the bad commit TWICE ('2 commit(s)') -- mid_judge passes &n_bad into jc_hp_gateledger_judge_list (which adds to it) and then re-counts the output lines and adds them AGAIN; the count must be judge_list's own *n_bad, counted ONCE"
+elif ! "$G" -qF "1 commit(s)" "$tmp/f24" "$tmp/f24.err"; then
+    t_fail "24: R8 the summary line does not say '1 commit(s)' for the one unstamped commit: $(tr '\n' ' ' < "$tmp/f24" | head_bytes 200)"
+else
+    t_ok "24: R8 (the n_bad count) a refuse fetch on a set with EXACTLY ONE unstamped commit holds main and its summary line says '1 commit(s)' (the bad count once -- judge_list's own *n_bad, not a re-count on top of it), with the hold word still present"
+fi
+
+# --- 25: R9 (D2) -- the failed note is re-delivered ONCE, with the right body ---
+# Force the FIRST delivery to fail: <dir>/inbox is a REGULAR FILE, so the
+# retry's note write cannot create <file>/<note>.md (notify's own
+# "the inbox ... is not writable?" refusal, rc 2). The fetch keeps the note
+# in <dir>/mirror-identity.pending. Then swap the file for a real directory
+# and fetch again: the retry must deliver the ORIGINAL note.
+r_dial refuse
+_R_U25=$(r_reset)
+rm -rf "$R_DIR/inbox"
+printf 'not an inbox (the retry cannot write a note under a regular file)\n' > "$R_DIR/inbox"
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f25a" 2> "$tmp/f25a.err"
+_R25A_RC=$?
+_R25_PEND=$([ -f "$R_DIR/mirror-identity.pending" ] && echo present || echo absent)
+# Restore the inbox as a directory and fetch again: the re-delivery runs.
+rm -rf "$R_DIR/inbox"
+mkdir -p "$R_DIR/inbox"
+"$HBIN" mirror fetch --config "$tmp/rcfg.json" "$R_MIRROR" \
+    < /dev/null > "$tmp/f25b" 2> "$tmp/f25b.err"
+_R25B_RC=$?
+_R25_NOTES=$(ls "$R_DIR/inbox/"*.md 2>/dev/null | wc -l | tr -d ' ')
+_R25_NOTE_NAME=""
+[ "$_R25_NOTES" -eq 1 ] && _R25_NOTE_NAME=$(ls "$R_DIR/inbox/"*.md 2>/dev/null)
+# The note's BODY must be the NOTE TEXT, not the SET: the pre-fix retry
+# passed the 40-char set as the text argument, so the note's message would
+# BE the sha. The note's layout is fixed (notify's byte-for-byte form):
+# line 1 "# Host push: <sha8>", line 2 blank, line 3 the body's first line
+# "Host push (automatic, <now>): <TEXT>". Line 3 must carry "MIRROR FETCH
+# HELD BACK:" (the note text), and must not BE the bare set id.
+_R25_BODY_OK=0
+if [ -n "$_R25_NOTE_NAME" ]; then
+    _R25_BODY=$(sed -n '3p' "$_R25_NOTE_NAME")
+    case "$_R25_BODY" in
+        *"MIRROR FETCH HELD BACK: "*)
+            [ "$_R25_BODY" != "$_R_U25" ] && _R25_BODY_OK=1 ;;
+    esac
+fi
+# The state file must hold the SET (the full 40-char tip), not the body.
+_R25_STATE=""
+[ -f "$R_DIR/mirror-identity.state" ] && _R25_STATE=$(head -n 1 "$R_DIR/mirror-identity.state" | tr -d '\r\n')
+# Byte tooth (the M1281/M1284 idiom): the re-delivery's argument order is
+# pinned in the source -- jc_harness_notify_push(config_path, sha8, text)
+# takes l3 + 1 (the text, l2 + 1 is the SET), and the state write is
+# fputs(l2 + 1, f). The driver's behaviour above pins the consequence of
+# the state write (a wrong state -> a second note); the body argument's
+# wrong value (the set as the message) is not separately observable
+# behaviourally, so its argument order is held by these bytes.
+_MID_SRC="$ROOT/src/harness/jc_harness_mirror.c"
+_R25_TOOTH=1
+grep -qF 'jc_harness_notify_push(g_mid_config_path, pend, l3 + 1, a)' "$_MID_SRC" || _R25_TOOTH=0
+grep -qF 'fputs(l2 + 1, f);' "$_MID_SRC" || _R25_TOOTH=0
+if [ "$_R25A_RC" -ne 1 ]; then
+    t_fail "25: R9 the FIRST fetch (inbox a regular file) exited $_R25A_RC (want 1, the set is held; the failed note is a say line, not fatal)"
+elif [ "$_R25_PEND" != "present" ]; then
+    t_fail "25: R9 the failed delivery was NOT kept in mirror-identity.pending ($_R25_PEND) -- $(tr '\n' ' ' < "$tmp/f25a" "$tmp/f25a.err" | head_bytes 200)"
+elif [ "$_R25B_RC" -ne 1 ]; then
+    t_fail "25: R9 the RETRY fetch exited $_R25B_RC (want 1, the set is still held)"
+elif [ "$_R25_NOTES" -ne 1 ]; then
+    t_fail "25: R9 the inbox holds $_R25_NOTES notes after the re-delivery (want 1 -- the ORIGINAL note, no duplicate): $(ls "$R_DIR/inbox/" 2>/dev/null | tr '\n' ' ')"
+elif [ "$_R25_BODY_OK" -ne 1 ]; then
+    t_fail "25: R9 the re-delivered note's BODY is not the note's text (it must start 'MIRROR FETCH HELD BACK' and must not BE the set's id ${_R_U25}) -- the pre-fix retry passed the SET (the 40-char sha) as the text, so the note would carry the sha as the message: $(head_bytes 300 "$_R25_NOTE_NAME" 2>/dev/null | tr '\n' ' ')"
+elif [ "$_R25_STATE" != "$_R_U25" ]; then
+    t_fail "25: R9 the state file after the re-delivery holds '${_R25_STATE:-absent}' (want the SET, the full 40-char tip $_R_U25) -- the pre-fix retry wrote the note BODY to the state file, so the once-per-set dedup would mismatch and a SECOND note would go out for the same set"
+elif [ "$_R25_TOOTH" -ne 1 ]; then
+    t_fail "25: R9 the re-delivery's source byte order is wrong -- the notify call must pass l3 + 1 (the TEXT) to jc_harness_notify_push(config, sha8, text), and the state write must be fputs(l2 + 1, f) (the SET): $(grep -n 'jc_harness_notify_push(g_mid_config_path, pend' "$_MID_SRC" | head -n 2 | tr '\n' ' ')"
+else
+    t_ok "25: R9 (the re-delivery) a note whose first delivery failed (the inbox was a regular file) is kept in mirror-identity.pending, and the next fetch re-delivers it: the inbox holds EXACTLY ONE note for the set (no duplicate), the note's body is the note's text ('MIRROR FETCH HELD BACK', naming the set's commit -- not the set's sha), and the state file holds the SET (the full 40-char tip, the dedup key) -- the tick idiom's argument order (config, sha8, set, text)"
 fi
 
 t_done

@@ -1,0 +1,7 @@
+# Every file below this directory is an INPUT, a sequence of bytes, not text.
+# Several hold a carriage return on purpose (the seeds for CRLF framing), and
+# a patch sent by mail loses it: `git am` gave eight of the seed files without
+# their CR bytes, and the gate would have run other inputs than the sender
+# measured (the review of 2026-11-24, P69). Marked binary, a patch carries the
+# exact bytes, and no tool converts a line end.
+* binary

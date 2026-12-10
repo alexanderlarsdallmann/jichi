@@ -29,6 +29,8 @@ tmp=$(smoke_tmp)
 cat > "$tmp/table" <<'EOF'
 src/chat/jc_agent.c 2
 src/harness/jc_harness_land.c 4
+src/harness/jc_harness_review.c 4
+src/harness/jc_hp_gate.c 4
 src/harness/jc_hp_gateledger.c 8
 src/harness/jc_hp_gateref.c 1
 src/harness/jc_hp_gatesweep.c 1

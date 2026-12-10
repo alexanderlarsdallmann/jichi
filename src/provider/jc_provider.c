@@ -26,6 +26,12 @@ void   jc_prov_reset_max_args(void) { g_jc_args_cap = JC_PROV_MAX_ARGS; }
 struct jc_provider *jc_provider_create(const struct jc_model_cfg *model)
 {
     const char *p = (model != NULL) ? model->provider : NULL;
+    /* No address, no provider (2026-11-28): each backend used to fall back to
+     * its vendor's own host. jc_config_provider_problem() is the sentence a
+     * caller prints, as for an unknown dialect below. */
+    if (model == NULL || model->api_base == NULL || model->api_base[0] == '\0') {
+        return NULL;
+    }
     if (p != NULL && strcmp(p, "openai") == 0) {
         return jc_provider_openai_create(model);
     }

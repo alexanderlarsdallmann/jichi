@@ -1,0 +1,3 @@
+s: "a \"q\" b"
+t: 'it''s'
+u: "line\nbreak"

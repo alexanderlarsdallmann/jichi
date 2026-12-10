@@ -34,15 +34,19 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <fcntl.h>                /* open, O_* flags */
 #include "jc_fcntl.h"             /* JC_O_BINARY */
+#include "jc_spawn.h"             /* jc_spawn, struct jc_spawn_req, JC_SPAWN_DEVNULL */
 #include "jc_hp_gate.h"
 #include "jc_harness_config.h"    /* the config loader + the notify entry */
 #include "jc_harness_notify.h"    /* jc_harness_notify (the note delivery) */
 #include "jc_harness_push.h"      /* jc_hp_git_run (the D8 keyless git child) */
 #include "jc_mem.h"               /* struct jc_arena, jc_arena_strdup */
+#include "jc_path.h"              /* jc_path_from_argv0, jc_status */
 #include "jc_platform.h"          /* jc_status, jc_size, jc_mkdir_p */
 #include "jc_proc.h"              /* jc_proc_capture (the D1 sh -c self-exec) */
 #include "jc_snprintf.h"          /* jc_snprintf, never sprintf */
@@ -95,7 +99,7 @@ struct gf_run {
     const char *records;
     const char *bin, *build_run, *mutant_run, *unit_run_san, *unit_run_o2,
         *container_run, *redfirst_run, *redfirst_unit_run, *ci_run,
-        *ci_log_dir_flag, *ci_smoke_keep_going;
+        *ci_log_dir_flag, *ci_smoke_keep_going, *review_run;
     struct jc_arena *a;
     /* The GREEN-note inputs (the brief's five), stored as each step computes
      * them so the terminal (HOLD / land / repin, D4.7-9) can see them: n
@@ -108,6 +112,9 @@ struct gf_run {
     char smokel[GF_TEXT_MAX];
     char okl[GF_TEXT_MAX];
     char rfnote[GF_NOTE_MAX];
+    /* The review step's status line for the GREEN note (the started/could-not
+     * line, the D4.9 idiom; empty when the step is skipped). */
+    char review_note_line[GF_TEXT_MAX];
 };
 
 /* Forward: the record's last non-empty line (defined with the stage-child
@@ -230,20 +237,17 @@ gf_die(const struct gf_run *r, const char *what)
     return 1;
 }
 
-/* The harness's own executable path (D1: readlink /proc/self/exe, the
+/* The harness's own executable path (D1: jc_self_exe, the
  * jc_hp_watchunits.c:94 idiom -- one owner per file, this file carries its
  * own copy). 1 on success. */
 static int
 gf_self_path(char *out, size_t cap)
 {
     char buf[GF_PATH_MAX];
-    ssize_t n;
 
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -1300,12 +1304,21 @@ gf_terminal_refused(const struct gf_run *r)
     if (gf_say(r, "VERDICT green, the land step is absent") != 0) {
         return 1;
     }
-    (void)jc_snprintf(noteline, sizeof noteline,
-                      "GREEN on BATCH %s READY at %s, but no land step is "
-                      "named (host.landRun absent; the reference's land.sh "
-                      "stands for the switch-over). "
-                      "master is not moved.",
-                      r->batch, r->s8);
+    if (r->review_note_line[0] != '\0') {
+        (void)jc_snprintf(noteline, sizeof noteline,
+                          "GREEN on BATCH %s READY at %s, but no land step is "
+                          "named (host.landRun absent; the reference's land.sh "
+                          "stands for the switch-over). "
+                          "%s master is not moved.",
+                          r->batch, r->s8, r->review_note_line);
+    } else {
+        (void)jc_snprintf(noteline, sizeof noteline,
+                          "GREEN on BATCH %s READY at %s, but no land step is "
+                          "named (host.landRun absent; the reference's land.sh "
+                          "stands for the switch-over). "
+                          "master is not moved.",
+                          r->batch, r->s8);
+    }
     /* The D3 record: no land step named -> the landing is REFUSED. This
      * terminal is only reached when the policy word is exactly "auto" (any
      * other / absent word created the HOLD and returned green-held above),
@@ -1335,6 +1348,7 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
                         const char *ci_run, const char *ci_log_dir,
                         const char *ci_smoke_keep_going,
                         const char *land_run, const char *repin_run,
+                        const char *review_run,
                         struct jc_arena *a)
 {
     struct gf_run r;
@@ -1388,6 +1402,17 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
                     "jichi-harness: gate run: --ledger-address <addr> is "
                     "required (or host.ledgerAddress in the config)\n");
             usage_refused_gate_run();
+            return 2;
+        }
+        /* P90: the ledger stage needs host.ledgerModels as it needs the
+         * address; said here, before the run touches anything. */
+        if (cfg.host_ledger_models == NULL ||
+            cfg.host_ledger_models[0] == '\0') {
+            fprintf(stderr,
+                    "jichi-harness: gate run: host.ledgerModels is required "
+                    "in the config: the list of model-id prefixes a "
+                    "commit's Jichi-Model may begin with (for example "
+                    "[\"jlu/\"])\n");
             return 2;
         }
         {
@@ -1505,6 +1530,7 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
     r.records = records;
     r.ci_run = ci_run;
     r.ci_smoke_keep_going = ci_smoke_keep_going;
+    r.review_run = review_run;
 
     /* The HOLD arm is the reference's STEP 4 (gate-run.sh:84): it fires
      * AFTER the ci step, once ci is green -- the full pipeline (setup,
@@ -1671,6 +1697,190 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
             }
         }
         r.n = nn;
+    }
+
+    /* g1. The review step (gate-run.sh:44-52, wave 3): started when
+     * gate/REVIEW_ON exists (the reference's switch) and no review dir
+     * exists (r3); the command is host.reviewRun (config, like gateRun);
+     * the unit name jhd-review-<s8> (reference's naming); the verdict word
+     * review-rc<N>; the GREEN note gains `review: started jhd-review-<s8>`
+     * (or `review: could not be started`) as its own joined line, D4.9
+     * idiom. The gate NEVER waits: the step is started detached-ish (fire
+     * and record the start rc), the note arrives through review-note's
+     * delivery when the run ends. */
+    {
+        char review_cond[GF_PATH_MAX];
+        int review_cond_len;
+        const char *review_cmd;
+        int logfd;
+
+        /* Check the conditions: gate/REVIEW_ON exists, GATE_NOREVIEW unset,
+         * review/<s8> absent. If any condition fails, the step is SKIPPED
+         * with the named reason. */
+        review_cond_len = jc_snprintf(review_cond, sizeof review_cond,
+                                      "%s/gate/REVIEW_ON", r.gate_home);
+        if (review_cond_len < 0 || (size_t)review_cond_len >= sizeof review_cond) {
+            return gf_die(&r, "the review condition path is too long");
+        }
+        /* gate/REVIEW_ON must exist */
+        if (access(review_cond, F_OK) != 0) {
+            char skip_note[GF_TEXT_MAX];
+            jc_snprintf(skip_note, sizeof skip_note,
+                        "review: skipped (gate/REVIEW_ON absent)");
+            gf_say(&r, skip_note);
+            /* No review-rc word, skip; no review line in note. */
+            r.review_note_line[0] = '\0';
+        } else if (getenv("GATE_NOREVIEW") != NULL) {
+            /* GATE_NOREVIEW env is set */
+            char skip_note[GF_TEXT_MAX];
+            jc_snprintf(skip_note, sizeof skip_note,
+                        "review: skipped (GATE_NOREVIEW set)");
+            gf_say(&r, skip_note);
+            /* No review-rc word, skip; no review line in note. */
+            r.review_note_line[0] = '\0';
+        } else {
+            /* review/<s8> must not exist */
+            char review_path[GF_PATH_MAX];
+            int review_path_len;
+            review_path_len = jc_snprintf(review_path, sizeof review_path,
+                                          "%s/review/%.8s", r.gate_home, r.s8);
+            if (review_path_len < 0 || (size_t)review_path_len >= sizeof review_path) {
+                return gf_die(&r, "the review dir path is too long");
+            }
+            if (access(review_path, F_OK) == 0) {
+                char skip_note[GF_TEXT_MAX];
+                jc_snprintf(skip_note, sizeof skip_note,
+                            "review: skipped (review/%.8s exists)", r.s8);
+                gf_say(&r, skip_note);
+                /* No review-rc word, skip; no review line in note. */
+                r.review_note_line[0] = '\0';
+            } else {
+                /* Resolve the command: flag else config */
+                review_cmd = r.review_run;
+                if ((review_cmd == NULL || review_cmd[0] == '\0') &&
+                    cfg.host_review_run != NULL) {
+                    review_cmd = cfg.host_review_run;
+                }
+                if (review_cmd == NULL || review_cmd[0] == '\0') {
+                    /* host.reviewRun absent -> the step is SKIPPED with the
+                     * named reason, NOT a refusal. */
+                    char skip_note[GF_TEXT_MAX];
+                    jc_snprintf(skip_note, sizeof skip_note,
+                                "review: skipped (host.reviewRun absent)");
+                    gf_say(&r, skip_note);
+                    /* No review-rc word, skip; no review line in note. */
+                    r.review_note_line[0] = '\0';
+                } else {
+                    /* Pre-check the command: the reference's systemd-run is not
+                     * available (the container has no systemd); the port's
+                     * stand-in must pre-check the command's X_OK before the
+                     * fire-and-forget spawn, because a detached spawn cannot
+                     * observe a child's exec failure (fork succeeds, exec
+                     * fails in the child, unobserved). The command must be
+                     * absolute or resolvable via PATH (the spawn's execvp
+                     * search). */
+                    char resolved_cmd[GF_PATH_MAX];
+                    int check_ok;
+
+                    if (review_cmd[0] == '/') {
+                        /* Absolute path: check with access(X_OK). */
+                        check_ok = (access(review_cmd, X_OK) == 0);
+                    } else {
+                        /* Relative or basename: search PATH. */
+                        const char *path_env = getenv("PATH");
+                        jc_status s;
+                        s = jc_path_from_argv0(review_cmd, path_env,
+                                               resolved_cmd, sizeof resolved_cmd);
+                        check_ok = (s == JC_OK);
+                    }
+                    if (!check_ok) {
+                        char sayline[GF_TEXT_MAX];
+                        jc_snprintf(sayline, sizeof sayline,
+                                    "review: could not be started");
+                        gf_say(&r, sayline);
+                        /* The start failed: record review-rc1. The spawn
+                         * fault rc (1) is the same as other stage refusals
+                         * (D10: spawn fault -> stage INVALID). */
+                        gf_say(&r, "review-rc1");
+                        r.review_note_line[0] = '\0';
+                        jc_snprintf(r.review_note_line, sizeof r.review_note_line,
+                                    "review: could not be started");
+                    } else {
+                        /* Spawn the review detached. The reference is
+                         * systemd-run --user --collect which returns once the
+                         * unit is queued (rc = did the start succeed), not when
+                         * the review ends. We use the port's jc_spawn idiom:
+                         * spawn, record the start rc, return immediately. The
+                         * command is run as-is (argv[0] = command, argv[1-3] =
+                         * <master> <full> <batch>). */
+                        char *argv[5];
+                        struct jc_spawn_req req;
+                        pid_t pid = 0;
+                        int spawn_rc;
+
+                        /* Build the argv: <cmd> <master> <full> <batch> */
+                        argv[0] = (char *)review_cmd;
+                        argv[1] = r.master;
+                        argv[2] = r.full;
+                        argv[3] = (char *)r.batch;
+                        argv[4] = NULL;
+
+                        /* Prepare the spawn request. The reference appends to
+                         * run.log: stdout+stderr -> the run.log's fd. */
+                        memset(&req, 0, sizeof req);
+                        req.argv = argv;
+                        req.fd_stdin = JC_SPAWN_DEVNULL;   /* < /dev/null */
+                        req.fd_stdout = -1;
+                        req.fd_stderr = -1;
+                        req.scrub_env = 1;                 /* the 16 names set "" */
+                        req.env = NULL;  /* use the 16-keyless names scrub */
+                        req.cwd = NULL;  /* inherit cwd */
+
+                        /* Open the log file in append mode */
+                        logfd = open(r.runlog, O_APPEND | O_WRONLY | O_CREAT | JC_O_BINARY, 0644);
+                        if (logfd < 0) {
+                            char sayline[GF_TEXT_MAX];
+                            jc_snprintf(sayline, sizeof sayline,
+                                        "review: could not be started");
+                            gf_say(&r, sayline);
+                            /* No review-rc word on log-open failure; the
+                             * review line is the "could not be started" text. */
+                            r.review_note_line[0] = '\0';
+                            jc_snprintf(r.review_note_line, sizeof r.review_note_line,
+                                        "review: could not be started");
+                        } else {
+                            req.fd_stdout = logfd;
+                            req.fd_stderr = logfd;  /* 2>&1: same fd */
+
+                            /* Spawn the child. */
+                            spawn_rc = jc_spawn(&req, &pid);
+                            close(logfd);  /* Close our copy; child has its own */
+
+                            if (spawn_rc != JC_OK) {
+                                char sayline[GF_TEXT_MAX];
+                                jc_snprintf(sayline, sizeof sayline,
+                                            "review: could not be started");
+                                gf_say(&r, sayline);
+                                /* No review-rc word on spawn failure; the
+                                 * review line is the "could not be started" text. */
+                                r.review_note_line[0] = '\0';
+                                jc_snprintf(r.review_note_line, sizeof r.review_note_line,
+                                            "review: could not be started");
+                            } else {
+                                char sayline[GF_TEXT_MAX];
+                                jc_snprintf(sayline, sizeof sayline,
+                                            "review: started jhd-review-%.8s", r.s8);
+                                gf_say(&r, sayline);
+                                /* The start succeeded: record review-rc0. */
+                                r.review_note_line[0] = '\0';
+                                jc_snprintf(r.review_note_line, sizeof r.review_note_line,
+                                            "review: started jhd-review-%.8s", r.s8);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /* 2. the sweep (gate-run.sh:55-59) + the verdict. */
@@ -2356,12 +2566,26 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
             if (gf_say(&r, sayline) != 0) {
                 return 1;
             }
-            jc_snprintf(noteline, sizeof noteline,
-                        "GREEN on BATCH %s READY at %s (%d commits; %s; %s; "
-                        "%s; %s). Held for the operator (%s): master is not "
-                        "moved yet. Go on with the next batch.",
-                        r.batch, r.s8, r.n, r.sweepline, r.smokel, r.okl,
-                        r.rfnote, hold);
+            /* The review line (D4.9): if the step was skipped, the line is
+             * empty and adds nothing. If it ran, the line is either
+             * "review: started jhd-review-<s8>" or "review: could not be
+             * started". The review line is appended to the note with the
+             * same `; ` separator as the other fields. */
+            if (r.review_note_line[0] != '\0') {
+                jc_snprintf(noteline, sizeof noteline,
+                            "GREEN on BATCH %s READY at %s (%d commits; %s; %s; "
+                            "%s; %s; %s). Held for the operator (%s): master is not "
+                            "moved yet. Go on with the next batch.",
+                            r.batch, r.s8, r.n, r.sweepline, r.smokel, r.okl,
+                            r.rfnote, r.review_note_line, hold);
+            } else {
+                jc_snprintf(noteline, sizeof noteline,
+                            "GREEN on BATCH %s READY at %s (%d commits; %s; %s; "
+                            "%s; %s). Held for the operator (%s): master is not "
+                            "moved yet. Go on with the next batch.",
+                            r.batch, r.s8, r.n, r.sweepline, r.smokel, r.okl,
+                            r.rfnote, hold);
+            }
             gf_note(&r, noteline, NULL, "green-held");
             return 0;
         }
@@ -2395,11 +2619,19 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
                     return 1;
                 }
                 gf_last_line(lo, last, sizeof last);
-                jc_snprintf(noteline, sizeof noteline,
-                            "GREEN on BATCH %s READY at %s, but the landing "
-                            "failed (%.*s). The operator is told; master "
-                            "may be unchanged. Go on with the next batch.",
-                            r.batch, r.s8, 160, last);
+                if (r.review_note_line[0] != '\0') {
+                    jc_snprintf(noteline, sizeof noteline,
+                                "GREEN on BATCH %s READY at %s, but the landing "
+                                "failed (%.*s); %s The operator is told; master "
+                                "may be unchanged. Go on with the next batch.",
+                                r.batch, r.s8, 160, last, r.review_note_line);
+                } else {
+                    jc_snprintf(noteline, sizeof noteline,
+                                "GREEN on BATCH %s READY at %s, but the landing "
+                                "failed (%.*s). The operator is told; master "
+                                "may be unchanged. Go on with the next batch.",
+                                r.batch, r.s8, 160, last);
+                }
                 /* The D3 record: the landing REFUSED (the land step rc != 0);
                  * the tail carries the land step's last captured line. */
                 {
@@ -2467,34 +2699,66 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
                          * <s> (<rpline>)` -- rpline is the repin's last
                          * line, sed-stripped of its prefix to `repin: `,
                          * cut 80 (the driver's G12: `done <s8>, doctors
-                         * clean`). */
-                        gn2 = jc_snprintf(noteline, sizeof noteline,
-                                          "GREEN and LANDED: BATCH %s READY "
-                                          "at %s is master now (%d commits; "
-                                          "%s; %s; %s; %s). bin/ re-pinned "
-                                          "at %s (%s); your NEXT run uses "
-                                          "it. Branch the next batch from "
-                                          "the team branch as before.",
-                                          r.batch, r.s8, r.n, r.sweepline,
-                                          r.smokel, r.okl, r.rfnote, r.s8,
-                                          rpline);
+                         * clean`). The review line (D4.9) is appended after
+                         * rfnote. */
+                        if (r.review_note_line[0] != '\0') {
+                            gn2 = jc_snprintf(noteline, sizeof noteline,
+                                              "GREEN and LANDED: BATCH %s READY "
+                                              "at %s is master now (%d commits; "
+                                              "%s; %s; %s; %s; %s). bin/ re-pinned "
+                                              "at %s (%s); your NEXT run uses "
+                                              "it. Branch the next batch from "
+                                              "the team branch as before.",
+                                              r.batch, r.s8, r.n, r.sweepline,
+                                              r.smokel, r.okl, r.rfnote,
+                                              r.review_note_line, r.s8,
+                                              rpline);
+                        } else {
+                            gn2 = jc_snprintf(noteline, sizeof noteline,
+                                              "GREEN and LANDED: BATCH %s READY "
+                                              "at %s is master now (%d commits; "
+                                              "%s; %s; %s; %s). bin/ re-pinned "
+                                              "at %s (%s); your NEXT run uses "
+                                              "it. Branch the next batch from "
+                                              "the team branch as before.",
+                                              r.batch, r.s8, r.n, r.sweepline,
+                                              r.smokel, r.okl, r.rfnote, r.s8,
+                                              rpline);
+                        }
                     } else {
                         /* The NOT-re-pinned half (D4.9's CHANGED, G14b):
                          * no repin step was run, so the same note with the
                          * re-pinned words replaced (no repin-rcN state
-                         * word was written either). */
-                        gn2 = jc_snprintf(noteline, sizeof noteline,
-                                          "GREEN and LANDED: BATCH %s READY "
-                                          "at %s is master now (%d commits; "
-                                          "%s; %s; %s; %s). bin/ NOT "
-                                          "re-pinned (host.repinRun absent: "
-                                          "H11 is not built; the reference's "
-                                          "repin.sh stands for the "
-                                          "switch-over); your NEXT run uses "
-                                          "it. Branch the next batch from "
-                                          "the team branch as before.",
-                                          r.batch, r.s8, r.n, r.sweepline,
-                                          r.smokel, r.okl, r.rfnote);
+                         * word was written either). The review line (D4.9)
+                         * is appended after rfnote. */
+                        if (r.review_note_line[0] != '\0') {
+                            gn2 = jc_snprintf(noteline, sizeof noteline,
+                                              "GREEN and LANDED: BATCH %s READY "
+                                              "at %s is master now (%d commits; "
+                                              "%s; %s; %s; %s; %s). bin/ NOT "
+                                              "re-pinned (host.repinRun absent: "
+                                              "H11 is not built; the reference's "
+                                              "repin.sh stands for the "
+                                              "switch-over); your NEXT run uses "
+                                              "it. Branch the next batch from "
+                                              "the team branch as before.",
+                                              r.batch, r.s8, r.n, r.sweepline,
+                                              r.smokel, r.okl, r.rfnote,
+                                              r.review_note_line);
+                        } else {
+                            gn2 = jc_snprintf(noteline, sizeof noteline,
+                                              "GREEN and LANDED: BATCH %s READY "
+                                              "at %s is master now (%d commits; "
+                                              "%s; %s; %s; %s). bin/ NOT "
+                                              "re-pinned (host.repinRun absent: "
+                                              "H11 is not built; the reference's "
+                                              "repin.sh stands for the "
+                                              "switch-over); your NEXT run uses "
+                                              "it. Branch the next batch from "
+                                              "the team branch as before.",
+                                              r.batch, r.s8, r.n, r.sweepline,
+                                              r.smokel, r.okl, r.rfnote);
+                        }
                     }
                     if (gn2 < 0 || (size_t)gn2 >= sizeof noteline) {
                         return gf_die(&r, "the green note was truncated");

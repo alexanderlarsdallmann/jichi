@@ -558,6 +558,59 @@ static void test_loop_ending(void)
 /* M876 (N47): the child's done line carries the run's model failure and how often
  * its last failing class failed; an older child sends neither, which reads as
  * empty and 0. */
+/* F22, second step: which notes a worker read. The parent's string of line
+ * kinds and the child's count of lines; the answer is in NOTES. */
+static void test_notes_read(void)
+{
+    struct jc_pmsg m;
+
+    JC_CHECK(jc_parallel_notes_accepted(NULL) == 0);
+    JC_CHECK(jc_parallel_notes_accepted("") == 0);
+    JC_CHECK(jc_parallel_notes_accepted("n") == 1);
+    JC_CHECK(jc_parallel_notes_accepted("ss") == 0);      /* the parent's own */
+    JC_CHECK(jc_parallel_notes_accepted("nccsn") == 2);   /* 3 lines, then 1 */
+
+    /* nothing read, all read, more than there is */
+    JC_CHECK(jc_parallel_notes_delivered("nn", 0) == 0);
+    JC_CHECK(jc_parallel_notes_delivered("nn", 1) == 1);
+    JC_CHECK(jc_parallel_notes_delivered("nn", 2) == 2);
+    JC_CHECK(jc_parallel_notes_delivered("nn", 9) == 2);
+    JC_CHECK(jc_parallel_notes_delivered(NULL, 3) == 0);
+    /* unknown is not zero */
+    JC_CHECK(jc_parallel_notes_delivered("nn", -1) == -1);
+    /* the parent's own lines are read and are not notes */
+    JC_CHECK(jc_parallel_notes_delivered("ss", 2) == 0);
+    JC_CHECK(jc_parallel_notes_delivered("sns", 1) == 0);
+    JC_CHECK(jc_parallel_notes_delivered("sns", 2) == 1);
+    /* a note of three lines is delivered only when all three were read */
+    JC_CHECK(jc_parallel_notes_delivered("ncc", 1) == 0);
+    JC_CHECK(jc_parallel_notes_delivered("ncc", 2) == 0);
+    JC_CHECK(jc_parallel_notes_delivered("ncc", 3) == 1);
+    JC_CHECK(jc_parallel_notes_delivered("nccn", 3) == 1);
+    JC_CHECK(jc_parallel_notes_delivered("nccn", 4) == 2);
+
+    /* the child's result: the member, and its absence */
+    JC_CHECK(jc_parallel_parse_msg(
+        "{\"t\":\"done\",\"answer\":\"a\",\"notes_read\":2}", &m)
+             == JC_PMSG_DONE);
+    JC_CHECK(m.notes_read == 2);
+    free(m.answer); free(m.error); free(m.last);
+    JC_CHECK(jc_parallel_parse_msg(
+        "{\"t\":\"done\",\"answer\":\"a\",\"notes_read\":0}", &m)
+             == JC_PMSG_DONE);
+    JC_CHECK(m.notes_read == 0);
+    free(m.answer); free(m.error); free(m.last);
+    JC_CHECK(jc_parallel_parse_msg("{\"t\":\"done\",\"answer\":\"a\"}", &m)
+             == JC_PMSG_DONE);
+    JC_CHECK(m.notes_read == -1);
+    free(m.answer); free(m.error); free(m.last);
+    JC_CHECK(jc_parallel_parse_msg(
+        "{\"t\":\"done\",\"answer\":\"a\",\"notes_read\":-7}", &m)
+             == JC_PMSG_DONE);
+    JC_CHECK(m.notes_read == -1);
+    free(m.answer); free(m.error); free(m.last);
+}
+
 static void test_parse_run_error(void)
 {
     struct jc_pmsg m;
@@ -642,6 +695,7 @@ static void test_metric_gate_helpers(void)
 void test_parallel(void)
 {
     test_metric_gate_helpers();
+    test_notes_read();
     test_parse_run_error();
     test_cpu_count();
     test_cpu_count_known();

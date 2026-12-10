@@ -52,9 +52,13 @@
 #include "jc_hp_gateunits.h"   /* M1159 (H9b wave 4): the gate units template (D13) */
 #include "jc_harness_land.h"   /* M1202 (H10): the land command (the landing policy) */
 #include "jc_harness_repin.h"  /* M1203 (H11, wave 2): the repin command (the re-pin) */
+#include "jc_harness_keepgoing.h" /* M1258 (batch G, card [109]): the keep-going verb (the long check) */
 #include "jc_harness_page.h"   /* M1213 (H12, T2): the page / page-watch / probe verbs */
 #include "jc_harness_park.h"   /* M1213 (H12, T3): the park / restart verbs */
+#include "jc_hp_parkunits.h"   /* M1229 (D9, H13): park units */
 #include "jc_harness_checkin.h" /* M1224 (H13): the checkin verb */
+#include "jc_harness_review.h"  /* M1232 (H14, wave 1): the review verb */
+#include "jc_path.h"            /* jc_self_exe_init: the harness's own path (argv0, pre-chdir) */
 
 /* The five commands the plan names for this program, in the order its
  * section 3 table introduces them: init, doctor, mirror, run, drive. The
@@ -159,6 +163,18 @@ static void usage_stream(const char *argv0, FILE *f)
     fprintf(f, "              is a usage refusal, exit 2; every policy refusal\n");
     fprintf(f, "              is exit 1; success (the swap + every doctor\n");
     fprintf(f, "              clean) is exit 0\n");
+    fprintf(f, "  keep-going  The pre-READY long check as one command (BUILT,\n");
+    fprintf(f, "              M1258/batch G, card [109]): the C89 port of the\n");
+    fprintf(f, "              lead's keep-going recipe -- make a detached worktree\n");
+    fprintf(f, "              of the exact commit + its own temp dir, detach a\n");
+    fprintf(f, "              session-leading `setsid sh -c` keep-going make (NO\n");
+    fprintf(f, "              cap, the log's last 'smoke:' line is the verdict,\n");
+    fprintf(f, "              read by the NEXT run), verify the detachment,\n");
+    fprintf(f, "              and RETURN -- run keep-going --config <f>\n");
+    fprintf(f, "              [--out-dir <d>] [--smoke-target <t>] <SHA>;\n");
+    fprintf(f, "              a missing SHA is a usage refusal, exit 2;\n");
+    fprintf(f, "              every policy refusal is exit 1; the verified\n");
+    fprintf(f, "              start is exit 0\n");
     fprintf(f, "  page        The model-failure pager (BUILT, M1213/H12, T2):\n");
     fprintf(f, "              the C89 port of the hardening drive's page-watch.sh\n");
     fprintf(f, "              PAGE_ONCE form -- run page --config <f>\n");
@@ -177,12 +193,19 @@ static void usage_stream(const char *argv0, FILE *f)
     fprintf(f, "              the --probe form gates the model half on gateway success\n");
     fprintf(f, "              (the ready form, b19); a missing --model is the config's\n");
     fprintf(f, "              leadModel else qwen27b; a usage refusal is exit 2\n");
+    fprintf(f, "  review      The reviewer (BUILT, M1232/H14, wave 1): the C89 port of\n");
+    fprintf(f, "              the hardening drive's review.sh + review-note.sh + reviewer-prompt.txt\n");
+    fprintf(f, "              -- run review <BASE> <HEAD> [LABEL]; calibrate the same\n");
+    fprintf(f, "              range and print the measurement: review calibrate <BASE> <HEAD> [LABEL];\n");
+    fprintf(f, "              run the same range and deliver a gate note: review note <BASE> <HEAD> [BATCH]\n");
     fprintf(f, "  park        The park verb (BUILT, M1213/H12, T3): the C89 port of\n");
     fprintf(f, "              park-resume.sh -- run park --config <f> [--state <f>]\n");
     fprintf(f, "              [--out <f>] [--parked] [--interval <s>] [--wait-interval <s>]\n");
     fprintf(f, "              [--ready-interval <s>] [--not-ready-interval <s>]\n");
     fprintf(f, "              [--post-start <s>]; a missing --state/--out is a\n");
-    fprintf(f, "              usage refusal, exit 2\n");
+    fprintf(f, "              usage refusal, exit 2; run park units --config <f> [-o <dir>]\n");
+    fprintf(f, "              to generate the systemd units for the park arming (BUILT,\n");
+    fprintf(f, "              M1229/D9, H13)\n");
     fprintf(f, "  restart     The restart verb (BUILT, M1213/H12, T3): the C89 port of\n");
     fprintf(f, "              restart-loop.sh -- run restart --config <f> [--state <f>]\n");
     fprintf(f, "              [--out <f>] [--wait-interval <s>] [--post-start <s>];\n");
@@ -439,6 +462,7 @@ int main(int argc, char **argv)
     const char *gate_state = NULL;
     const char *gate_land_run = NULL;
     const char *gate_repin_run = NULL;
+    const char *gate_review_run = NULL;
     const char *gate_out = NULL;
     struct jc_vec gate_pos;
     /* land's named paths (M1202, H10, wave 1): the five caller-named flags
@@ -484,6 +508,28 @@ int main(int argc, char **argv)
     const char *repin_live_doctor = NULL;
     const char *repin_build_run = NULL;
     const char *repin_models = NULL;
+    /* keep-going's named args (M1258, batch G, card [109]): the single
+     * positional is the SHA (b1's argv); --out-dir <d> defaults to
+     * <cfg.dir>/team/keep-going and --smoke-target <t> replaces the word
+     * `smoke` in the child's make command only (b13's stand-in). */
+    const char *kg_sha = NULL;
+    const char *kg_out_dir = NULL;
+    const char *kg_smoke_target = NULL;
+    /* review's named args (M1232, H14, wave 1): the review verb's arguments.
+     * The positionals are BASE HEAD [LABEL] (the review's b1 argv); BASE and
+     * HEAD are required, LABEL defaults to HEAD's sha8.
+     * Wave 2 adds `calibrate` and `note` subcommands with their own positional
+     * parsing (review calibrate <BASE> <HEAD> [LABEL] and
+     * review note <BASE> <HEAD> [BATCH] [--inbox <dir>]). */
+    const char *review_base = NULL;
+    const char *review_head = NULL;
+    const char *review_label = NULL;
+    const char *review_push_repo = NULL;
+    /* review subcommand (wave 2): `calibrate` or `note`. NULL means plain `review`. */
+    const char *review_sub = NULL;
+    /* review note: optional BATCH positional and --inbox flag. */
+    const char *review_note_batch = NULL;
+    const char *review_note_inbox = NULL;
     /* page / page-watch / probe flags (M1213, H12, T2): the flags the driver
      * passes to the verbs. The page/page-watch flags are shared: --state,
      * --out, --now, --after-s, --fresh-s, --park for page; --interval for
@@ -506,6 +552,9 @@ int main(int argc, char **argv)
      * The restart flags are --state, --out, --wait-interval, --post-start. */
     const char *park_state = NULL;
     const char *park_out = NULL;
+    const char *park_units_out_dir = NULL;  /* -o <dir> for units */
+    const char *park_sub = NULL;  /* units: the subcommand */
+    int park_units_out_set = 0;  /* F4: -o was explicitly set */
     int park_parked = 0;
     int park_interval = 0;  /* A2.1: the armed-poll interval, distinct from wait-ready */
     int park_wait_interval = 0;
@@ -529,14 +578,20 @@ int main(int argc, char **argv)
      * refusal and the push dispatch -- free it. */
     struct jc_vec push_extra;
 
-    /* M1190 (def-383, D-F8-1/D-F8-2, dec-2026-11-12-harness-protection): first
-     * in main, so before any child can exist and for every command. The harness
-     * holds the model key for a whole run (run) and the model key and the git
-     * token in the push / credential-helper commands, and it runs as the
-     * operator's user beside jichi's own processes, so a same-user process could
-     * read the key out of /proc/<pid>/environ and readlink the exe while the
-     * harness is alive. This makes the harness non-dumpable (Linux), which the
-     * kernel undoes at exec, so the children it spawns stay ordinary. It honours
+    /* jc_self_exe_init FIRST, so the harness's own-path answer (the argv0
+     * fallback of jc_self_exe, on a kernel without /proc/self/exe) is resolved
+     * against the current directory before any command can chdir away from it
+     * (the jc_path.h contract: call once from main(), before any chdir). */
+    jc_self_exe_init(argv[0]);
+
+    /* M1190 (def-383, D-F8-1/D-F8-2, dec-2026-11-12-harness-protection):
+     * before any child can exist and for every command. The harness holds the
+     * model key for a whole run (run) and the model key and the git token in
+     * the push / credential-helper commands, and it runs as the operator's user
+     * beside jichi's own processes, so a same-user process could read the key
+     * out of /proc/<pid>/environ and readlink the exe while the harness is
+     * alive. This makes the harness non-dumpable (Linux), which the kernel
+     * undoes at exec, so the children it spawns stay ordinary. It honours
      * JICHI_KEEP_DUMPABLE itself (set it only to get a core dump or attach a
      * debugger); doctor reports the state it left. */
     jc_proc_harden_environ();
@@ -638,6 +693,17 @@ int main(int argc, char **argv)
                  * not-built. */
                 not_built_cmd = "repin";
                 continue;
+            } else if (strcmp(a, "keep-going") == 0) {
+                /* The pre-READY long check as one command (M1258, batch G,
+                 * card [109]): BUILT. The C89 port of the lead's keep-going
+                 * recipe (notes/M1258.md): make a detached worktree of the
+                 * exact commit in the team repo + its own temp dir, detach
+                 * the session-leading `setsid sh -c` keep-going make (NO
+                 * cap), verify the detachment, and RETURN. It takes a
+                 * single positional (the SHA) + --out-dir / --smoke-target;
+                 * a missing SHA is a usage refusal (b1), not not-built. */
+                not_built_cmd = "keep-going";
+                continue;
             } else if (strcmp(a, "page") == 0) {
                 /* The model-failure pager (M1213, H12, T2): BUILT. The C89
                  * port of the hardening drive's page-watch.sh PAGE_ONCE form.
@@ -699,6 +765,13 @@ int main(int argc, char **argv)
                  * --wait-interval, --post-start); a missing --state/--out
                  * value is a usage refusal (exit 2), not not-built. */
                 not_built_cmd = "restart";
+                continue;
+            } else if (strcmp(a, "review") == 0) {
+                /* The reviewer (M1232, H14, wave 1): BUILT. The C89 port of
+                 * review.sh + review-note.sh + reviewer-prompt.txt. Takes
+                 * BASE HEAD [LABEL] positionals. A missing BASE/HEAD is a
+                 * usage refusal (exit 2), not not-built. */
+                not_built_cmd = "review";
                 continue;
             } else if (a[0] == '-' && a[1] != '\0') {
                 /* a global option with no value, or an unknown global option */
@@ -1317,6 +1390,17 @@ int main(int argc, char **argv)
                 gate_repin_run = argv[i];
                 continue;
             }
+            if (strcmp(a, "--review-run") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: --review-run "
+                                    "needs a value <cmd>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                gate_review_run = argv[i];
+                continue;
+            }
         }
         /* land's own flags (M1202, H10, wave 1): the five caller-named paths
          * (CHANGED: land.sh hard-codes $P / the ci dir / the gate home; the
@@ -1516,6 +1600,73 @@ int main(int argc, char **argv)
                 }
                 i++;
                 repin_models = argv[i];
+                continue;
+            }
+        }
+        /* review's own flags (M1232, H14, wave 1): the review verb's flags.
+         * The positionals BASE HEAD [LABEL] are parsed below after the flags.
+         * Wave 2 adds --inbox <dir> for the note subcommand. */
+        if (strcmp(not_built_cmd, "review") == 0) {
+            if (strcmp(a, "--push-repo") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: --push-repo "
+                                    "needs a value <dir>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                review_push_repo = argv[i];
+                continue;
+            }
+            /* The note subcommand's --inbox flag. */
+            if (strcmp(a, "--inbox") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: --inbox needs a value <dir>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                review_note_inbox = argv[i];
+                continue;
+            }
+        }
+        /* keep-going's own flags (M1258, batch G, card [109]): --config
+         * (accepted here too, like the others), --out-dir <d> (the default
+         * is <cfg.dir>/team/keep-going), --smoke-target <t> (replaces the
+         * word `smoke` in the child's make command only, b13's stand-in).
+         * The single positional (the SHA) is the bare word below; a second
+         * one refuses as unexpected. */
+        if (strcmp(not_built_cmd, "keep-going") == 0) {
+            if (strcmp(a, "--config") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: --config needs a value <file>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                config_path = argv[i];
+                continue;
+            }
+            if (strcmp(a, "--out-dir") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: keep-going: --out-dir "
+                                    "needs a value <dir>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                kg_out_dir = argv[i];
+                continue;
+            }
+            if (strcmp(a, "--smoke-target") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: keep-going: "
+                                    "--smoke-target needs a value <t>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                i++;
+                kg_smoke_target = argv[i];
                 continue;
             }
         }
@@ -1734,6 +1885,18 @@ int main(int argc, char **argv)
                 }
                 i++;
                 park_out = argv[i];
+                continue;
+            }
+            if (strcmp(a, "-o") == 0) {
+                if (i + 1 >= argc) {
+                    fprintf(stderr, "jichi-harness: -o needs a value <dir>\n");
+                    usage(argv[0]);
+                    return 2;
+                }
+                /* F4: mark that -o was explicitly set, we'll validate it later */
+                park_units_out_set = 1;
+                i++;
+                park_units_out_dir = argv[i];
                 continue;
             }
             if (strcmp(a, "--parked") == 0) {
@@ -2123,11 +2286,94 @@ int main(int argc, char **argv)
             }
             /* A second positional falls through to the unexpected refusal. */
         }
+        /* A bare word after `keep-going`: the single positional, the SHA
+         * (b1's argv). A second one is not recognised (the driver's
+         * contract). */
+        if (strcmp(not_built_cmd, "keep-going") == 0) {
+            if (kg_sha == NULL) {
+                kg_sha = a;
+                continue;
+            }
+            /* A second positional falls through to the unexpected refusal. */
+        }
+        /* A bare word after `review`: the review subcommand (NULL for plain
+         * review, `calibrate`, or `note`), then BASE HEAD [LABEL/BATCH], then
+         * for note the --inbox flag. */
+        if (strcmp(not_built_cmd, "review") == 0) {
+            /* First positional is the subcommand or BASE (if plain review). */
+            if (review_sub == NULL) {
+                /* Check if this is a subcommand or BASE. */
+                if (strcmp(a, "calibrate") == 0 || strcmp(a, "note") == 0) {
+                    review_sub = a;
+                } else {
+                    /* Plain review: this is BASE. Don't set review_sub. */
+                    review_base = a;
+                    /* Mark that we've seen the first positional by setting review_sub
+                     * to a sentinel value. Use a static marker. */
+                    review_sub = (const char *)0x1;
+                }
+                continue;
+            }
+            /* For plain review: BASE, HEAD, LABEL. review_sub == (const char *)0x1 here. */
+            if (review_sub == (const char *)0x1) {
+                if (review_head == NULL) {
+                    review_head = a;
+                    continue;
+                }
+                if (review_label == NULL) {
+                    review_label = a;
+                    continue;
+                }
+                /* More than three positionals fall through to the unexpected refusal. */
+            }
+            /* For review calibrate: BASE, HEAD, LABEL. */
+            if (review_sub != NULL && strcmp(review_sub, "calibrate") == 0) {
+                if (review_base == NULL) {
+                    review_base = a;
+                    continue;
+                }
+                if (review_head == NULL) {
+                    review_head = a;
+                    continue;
+                }
+                if (review_label == NULL) {
+                    review_label = a;
+                    continue;
+                }
+                /* More than three positionals fall through to the unexpected refusal. */
+            }
+            /* For review note: BASE, HEAD, [BATCH], --inbox <dir>. */
+            if (review_sub != NULL && strcmp(review_sub, "note") == 0) {
+                if (review_base == NULL) {
+                    review_base = a;
+                    continue;
+                }
+                if (review_head == NULL) {
+                    review_head = a;
+                    continue;
+                }
+                if (review_note_batch == NULL) {
+                    review_note_batch = a;
+                    continue;
+                }
+                /* More than three positionals fall through to the unexpected refusal. */
+            }
+            /* More than three positionals fall through to the unexpected refusal. */
+        }
         /* A bare word after `page`: the state path (optional positional).
          * A second one is not recognised. */
         if (strcmp(not_built_cmd, "page") == 0) {
             if (page_state == NULL) {
                 page_state = a;
+                continue;
+            }
+            /* A second positional falls through to the unexpected refusal. */
+        }
+        /* A bare word after `park`: the subcommand (currently only `units` for
+         * the generated systemd units). A second one is not recognised. */
+        if (strcmp(not_built_cmd, "park") == 0) {
+            if (park_sub == NULL) {
+                park_sub = a;
                 continue;
             }
             /* A second positional falls through to the unexpected refusal. */
@@ -2168,11 +2414,12 @@ int main(int argc, char **argv)
     if (not_built_cmd == NULL) {
         /* No command: print usage, exit 2. A subcommand-only tool is a usage
          * error when nothing is given, not a silent no-op that exits 0 (the
-         * class the whole drive exists to stop). */
+         * init idiom). */
         fprintf(stderr, "jichi-harness: no command given\n");
         usage(argv[0]);
         return 2;
     }
+
 
     /* doctor is the one built command: run the offline report. A broken or
      * missing --config is a PROBLEM (the doctor's report, exit 1), never the
@@ -2839,7 +3086,8 @@ int main(int argc, char **argv)
                                  gate_redfirst_unit_run, gate_records,
                                  gate_ci_run, gate_ci_log_dir,
                                  gate_ci_smoke_keep_going,
-                                 gate_land_run, gate_repin_run, a);
+                                 gate_land_run, gate_repin_run,
+                                 gate_review_run, a);
         jc_arena_free(a);
         jc_vec_free(&gate_pos);
         return rc;
@@ -2881,6 +3129,63 @@ int main(int argc, char **argv)
                                   repin_out, repin_harness_doctor,
                                   repin_live_doctor, repin_build_run,
                                   repin_models, repin_sha, a);
+        jc_arena_free(a);
+        return rc;
+    }
+
+    /* The pre-READY long check (M1258, batch G, card [109]): the C89 port
+     * of the lead's keep-going recipe. A missing SHA is the body's usage
+     * refusal (b1, exit 2, printed before anything is loaded or created);
+     * the dispatch gives the body a fresh arena (the repin idiom). The
+     * body's rc is the verb's rc: 0 the verified start, 1 every policy
+     * refusal, 2 the usage / load refusal. */
+    if (strcmp(not_built_cmd, "keep-going") == 0) {
+        struct jc_arena *a;
+        int rc;
+        a = jc_arena_new(0);
+        if (a == NULL) {
+            return 1;
+        }
+        rc = jc_harness_keepgoing_run(config_path, kg_sha, kg_out_dir,
+                                      kg_smoke_target, a);
+        jc_arena_free(a);
+        return rc;
+    }
+
+    /* The reviewer (M1232, H14, wave 1): the C89 port of review.sh +
+     * review-note.sh + reviewer-prompt.txt. The dispatch gives it a fresh arena
+     * (the repin idiom); the verb returns its rc (0 the reviewer run's rc, 1
+     * every policy refusal, 2 the usage refusal).
+     * Wave 2 adds calibrate and note subcommands. */
+    if (strcmp(not_built_cmd, "review") == 0) {
+        struct jc_arena *a;
+        int rc;
+        a = jc_arena_new(0);
+        if (a == NULL) {
+            return 1;
+        }
+        /* Dispatch to the appropriate function based on subcommand. */
+        if (review_sub != NULL && review_sub != (const char *)0x1) {
+            if (strcmp(review_sub, "calibrate") == 0) {
+                rc = jc_harness_review_calibrate_run(config_path, review_push_repo,
+                                                     review_base, review_head,
+                                                     review_label,
+                                                     NULL, NULL, a);
+            } else if (strcmp(review_sub, "note") == 0) {
+                rc = jc_harness_review_note_run(config_path, review_push_repo,
+                                                review_base, review_head,
+                                                review_note_batch, review_note_inbox,
+                                                NULL, NULL, a);
+            } else {
+                fprintf(stderr, "jichi-harness: review %s: unknown subcommand\n",
+                        review_sub);
+                jc_arena_free(a);
+                return 2;
+            }
+        } else {
+            rc = jc_harness_review_run(config_path, review_push_repo,
+                                       review_base, review_head, review_label, a);
+        }
         jc_arena_free(a);
         return rc;
     }
@@ -2939,12 +3244,49 @@ int main(int argc, char **argv)
         return rc;
     }
 
+    /* park units subcommand (M1229, D9, H13): the systemd jhp-park.{service,path}
+     * files, generated not hand-written (the push units idiom). A bare `park`
+     * (no subcommand) keeps the H0 not-built refusal; `park <sub>` without
+     * --config is a usage refusal naming that the config is required. */
+    if (strcmp(not_built_cmd, "park") == 0 && park_sub != NULL) {
+        if (config_path == NULL) {
+            fprintf(stderr,
+                    "jichi-harness: park %s: --config <path> is required\n",
+                    park_sub);
+            usage(argv[0]);
+            return 2;
+        }
+        if (strcmp(park_sub, "units") == 0) {
+            struct jc_arena *a;
+            int rc;
+            a = jc_arena_new(0);
+            if (a == NULL) {
+                fprintf(stderr, "jichi-harness: park units: out of memory\n");
+                return 1;
+            }
+            rc = jc_hp_parkunits_run(config_path, park_units_out_dir, a);
+            jc_arena_free(a);
+            return rc;
+        }
+        /* F2 (WRONG): refuse unknown subcommand, naming it */
+        fprintf(stderr, "jichi-harness: park %s: unknown park subcommand (only \"units\" is valid)\n",
+                park_sub);
+        usage(argv[0]);
+        return 2;
+    }
+
     /* The park verb (M1213, H12, T3): the C89 port of park-resume.sh.
      * The dispatch gives it a fresh arena (the repin idiom); the verb
      * returns its rc (0 success, 1 policy refusal, 2 usage refusal). */
     if (strcmp(not_built_cmd, "park") == 0) {
         struct jc_arena *a;
         int rc;
+        /* F4: -o is only valid with park units, not bare park */
+        if (park_units_out_set) {
+            fprintf(stderr, "jichi-harness: park: -o is only valid with \"units\" subcommand\n");
+            usage(argv[0]);
+            return 2;
+        }
         a = jc_arena_new(0);
         if (a == NULL) {
             return 1;

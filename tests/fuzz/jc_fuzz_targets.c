@@ -345,6 +345,8 @@ static void run_provider(char *pname, const unsigned char *data, size_t len,
     m.provider = pname;
     m.model = model;
     m.api_key = (char *)"k";
+    /* an address, never dialled: the factory refuses a model without one */
+    m.api_base = (char *)"http://127.0.0.1:1/v1";
     m.temperature = -1.0;
     p = jc_provider_create(&m);
     if (p != NULL) {
@@ -375,6 +377,14 @@ static void run_provider(char *pname, const unsigned char *data, size_t len,
         }
         free_msg(&out);
         p->vt->free(p);
+    } else {
+        /* A target that cannot make its subject must FAIL, not pass having run
+         * nothing. Until 2026-11-28 this branch was silent, and when the
+         * provider factory began to refuse a model without an address, both
+         * provider targets went on reporting "ok" over 12 lines of code. */
+        fprintf(stderr, "fuzz: run_provider: no provider for \"%s\" -- the "
+                "target would run nothing\n", pname);
+        abort();
     }
     free(s);
 }

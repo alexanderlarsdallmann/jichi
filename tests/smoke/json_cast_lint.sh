@@ -40,7 +40,7 @@
 #                  cast the sweep replaces.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 4
+t_plan 7
 tmp=$(smoke_tmp)
 root="$SMOKE_ROOT"
 # /usr/bin/grep only with its fallback (portability_lint check 36; the merged-/usr
@@ -154,6 +154,207 @@ sweep is owed."
 else
     t_ok "the count is exactly the post-sweep floor ($_n) -- the tree is clean \
 and stays floored so a new bare cast fails loudly (M1077 sweep landed)"
+fi
+
+# --- 5-7: P3, the cast of a LOCAL double (the threadwork review, F28) ----------
+# THE DEFECT. P1 and P2 above forbid an integer cast applied DIRECTLY to a JSON
+# reader or to ->valuedouble. A cast one statement later matches neither:
+#
+#     double code = jc_json_get_num(err, "code", 0.0);
+#     ...
+#     (long)code
+#
+# and that is the same undefined behaviour for the same number from outside. A
+# sanitizer found four such sites on 2026-11-27 (an untrusted project config's
+# iteration cap, a config's timeouts, an MCP server's error code, --deadline),
+# and reading found thirteen more: a model server's usage numbers, a model's
+# argument to a user-defined tool, a session file, a run journal, a calibration
+# file. This lint said itself that it did not check the shape.
+#
+# P3: an integer cast applied to a NAME that the same file declares as a double
+# (a local, a parameter, a second name of one declaration), in every .c file
+# under src/ except src/json/ (the clamp helpers themselves: their casts are
+# behind the guards that make them defined). Comments and string contents are
+# masked. The matcher is one awk program, run per file in two passes, with no
+# interval expression; it gives the same lines under gawk, mawk and busybox awk.
+#
+# NOT every hit is a defect: a cast inside a range test is defined. Those are
+# named below, each with its line as it stands and the guard that bounds it.
+# An entry whose line is gone fails check 7, so the list cannot rot.
+#
+# NOT CHECKED, said plainly: a cast of an EXPRESSION over struct fields
+# ((int)(e->tokens_used * 100.0 / e->budget_tokens)), a cast of a double
+# function's RESULT ((long)jc_now_seconds()), and a double declared in another
+# file. The first two shapes were searched by hand on 2026-11-28.
+cat > "$tmp/p3.awk" <<'P3AWK'
+# p3.awk FILE FILE -- pass 1 collects the names FILE declares as a double; pass 2 prints
+# every line that applies an integer cast to one of them. Comments and string contents are
+# masked first. No interval expressions (an old mawk has none).
+FNR == 1 { pass++; inc = 0 }
+{
+    line = $0
+    # The fast path: a line outside a comment that holds neither a comment
+    # opener nor a string needs no masking, and that is most lines.
+    if (!inc && index(line, "/*") == 0 && index(line, "\"") == 0) { nomask = 1 } else { nomask = 0 }
+}
+!nomask {
+    out = ""; i = 1; n = length(line)
+    while (i <= n) {
+        if (inc) {
+            j = index(substr(line, i), "*/")
+            if (j == 0) { i = n + 1 } else { i += j + 1; inc = 0 }
+            continue
+        }
+        if (substr(line, i, 2) == "/*") { inc = 1; i += 2; continue }
+        c = substr(line, i, 1)
+        if (c == "\"") {
+            i++
+            while (i <= n) {
+                d = substr(line, i, 1)
+                if (d == "\\") { i += 2; continue }
+                if (d == "\"") { i++; break }
+                i++
+            }
+            out = out "\"\""
+            continue
+        }
+        out = out c; i++
+    }
+    line = out
+}
+pass == 1 {
+    s = " " line
+    while (match(s, /[^A-Za-z0-9_]double[ \t]+[A-Za-z_][A-Za-z0-9_]*/)) {
+        # Where this match ends, kept BEFORE the inner match below: a match()
+        # that fails sets RSTART to 0 and RLENGTH to -1, and "the rest of s"
+        # taken from those is all of s again, for ever.
+        adv = RSTART + RLENGTH
+        t = substr(s, RSTART, RLENGTH); sub(/^.*double[ \t]+/, "", t); names[t] = 1
+        rest = substr(s, adv)
+        while (match(rest, /^[ \t]*(=[^,;)]*)?,[ \t]*[A-Za-z_][A-Za-z0-9_]*/)) {
+            adv2 = RSTART + RLENGTH
+            u = substr(rest, RSTART, RLENGTH); sub(/^.*,[ \t]*/, "", u)
+            if (u == "double" || u == "int" || u == "long" || u == "const" || u == "char" || u == "struct" || u == "unsigned" || u == "jc_size" || u == "size_t" || u == "void" || u == "short" || u == "float") break
+            names[u] = 1
+            rest = substr(rest, adv2)
+        }
+        s = substr(s, adv)
+    }
+    next
+}
+pass == 2 {
+    s = line
+    while (match(s, /\((unsigned long|unsigned int|unsigned|long|int|jc_size|size_t|time_t)\)[ \t]*\(?[ \t]*[A-Za-z_][A-Za-z0-9_]*/)) {
+        adv = RSTART + RLENGTH
+        t = substr(s, RSTART, RLENGTH); nm = t; sub(/^.*[^A-Za-z0-9_]/, "", nm)
+        after = substr(s, adv, 1)
+        if ((nm in names) && after != "(") {
+            txt = $0; sub(/^[ \t]+/, "", txt)
+            print FILENAME ":" FNR ":" txt
+            break
+        }
+        s = substr(s, adv)
+    }
+}
+P3AWK
+
+# p3_scan DIR -- every P3 line of the .c files under DIR, as "path:line:text".
+p3_scan() {
+    find "$1" -name '*.c' -print | sort | while IFS= read -r _p3f; do
+        awk -f "$tmp/p3.awk" "$_p3f" "$_p3f"
+    done
+}
+
+# The lines that are DEFINED, each named with its guard. "file|the line, trimmed".
+cat > "$tmp/p3.allow" <<'P3ALLOW'
+src/chat/jc_envelope.c|*out = (long)v;
+src/harness/jc_harness_drive.c|*tick = (int)tv;
+src/harness/jc_hp_pagestretch.c|ip = (unsigned long)d;             /* floor for d >= 0 */
+src/platform/jc_snprintf.c|ip = (unsigned long)d;
+src/platform/jc_snprintf.c|digit = (int)frac;
+src/tools/jc_parallel.c|*out = (int)d;
+src/tools/jc_parallel.c|if (r < (double)LONG_MAX && (double)(long)v == v) {
+src/tools/jc_parallel.c|jc_snprintf(buf, cap, "%ld", (long)v);
+src/util/jc_relay.c|return (long)sum;   /* defined: 0 < sum < JC_RELAY_PROMPT_MAX */
+src/util/jc_sound.c|long secs = (long)ts;
+P3ALLOW
+# Why each is defined (read on 2026-11-28):
+#   jc_envelope.c     three lines above: !(v >= 0.0 && v <= (double)(LONG_MAX / 4)) returns
+#   jc_harness_drive.c inside "tv > 0 && tv < 2147483647.0"
+#   jc_hp_pagestretch.c NaN, a negative and a value over 4294967295 are handled just above
+#   jc_snprintf.c     inside "d <= (double)ULONG_MAX"; and a digit in 0..9
+#   jc_parallel.c     bounded two lines above; and inside "r < (double)LONG_MAX"
+#   jc_relay.c        behind "!(sum > 0.0) return 0" and "sum >= JC_RELAY_PROMPT_MAX return"
+#   jc_sound.c        jichi's own clock (jc_now_seconds), not a number from outside
+# Ten since 2026-12-04: jc_hp_backlog.c's line (a time zone offset from difftime, in minutes)
+# went with the stamp's fix, which computes the offset in whole seconds and casts no double.
+P3_ALLOWED=10
+
+# --- 5: the P3 matcher is alive, and spares what it must --------------------------
+mkdir -p "$tmp/p3fix/a" "$tmp/p3fix/b"
+cat > "$tmp/p3fix/a/x.c" <<'EOF'
+static long f(const cJSON *o, double par)
+{
+    double code = jc_json_get_num(o, "code", 0.0);
+    double a = 1.0, second = 2.0;
+    int count = 3;
+    /* a comment that says (long)code must not count */
+    const char *s = "nor a string with (long)code in it";
+    long n1 = (long)code;
+    long n2 = (int)second;
+    long n3 = (unsigned long)par;
+    long n4 = (long)(code + 1.0);
+    long ok1 = jc_json_clamp_long(code);
+    long ok2 = (long)count;
+    return n1 + n2 + n3 + n4 + ok1 + ok2 + (s != 0) + (a > 0.0);
+}
+EOF
+cat > "$tmp/p3fix/b/y.c" <<'EOF'
+static long g(void)
+{
+    int code = 7;       /* the same NAME, an int in THIS file */
+    return (long)code;
+}
+EOF
+_p3n=$(p3_scan "$tmp/p3fix" | grep -c .)
+_p3w=$(p3_scan "$tmp/p3fix" | cut -d: -f2 | tr '\n' ' ')
+if [ "$_p3n" -eq 4 ] && [ "$_p3w" = "8 9 10 11 " ]; then
+    t_ok "the P3 matcher flags a cast of a local double, of a second name of a declaration, of a double parameter and of an expression that begins with one (4 lines), and spares a comment, a string, the clamp helper, an int, and the same name declared an int in another file"
+else
+    t_fail "the P3 matcher is broken: it flags $_p3n line(s) of the planted file at lines '$_p3w' (want 4, at '8 9 10 11 '): every check below would pass on nothing, or fail on everything"
+fi
+
+# --- 6: no P3 line outside the named list ---------------------------------------------
+p3_scan "$root/src" | grep -v "^$root/src/json/" | sed "s|^$root/||" > "$tmp/p3.hits"
+: > "$tmp/p3.bad"
+while IFS= read -r _p3l; do
+    _p3file=${_p3l%%:*}
+    _p3rest=${_p3l#*:}; _p3text=${_p3rest#*:}
+    if ! grep -qxF "$_p3file|$_p3text" "$tmp/p3.allow"; then
+        printf '%s\n' "$_p3l" >> "$tmp/p3.bad"
+    fi
+done < "$tmp/p3.hits"
+_p3bad=$(grep -c . "$tmp/p3.bad")
+if [ "$_p3bad" -eq 0 ]; then
+    t_ok "no integer cast of a local double outside the $P3_ALLOWED lines that are named with their guard ($(grep -c . "$tmp/p3.hits") P3 line(s) in src/, src/json/ apart)"
+else
+    t_fail "$_p3bad integer cast(s) of a local double that no guard was named for -- a number from outside that the type cannot hold is undefined behaviour there; use jc_json_clamp_long / jc_json_clamp_int, or name the guard in this lint: $(tr '\n' '|' < "$tmp/p3.bad" | head_bytes 1800)"
+fi
+
+# --- 7: the named list is exact -----------------------------------------------------
+_p3gone=""
+while IFS= read -r _p3a; do
+    [ -n "$_p3a" ] || continue
+    _p3af=${_p3a%%|*}; _p3at=${_p3a#*|}
+    if ! grep -F "$_p3af:" "$tmp/p3.hits" | cut -d: -f3- | grep -qxF "$_p3at"; then
+        _p3gone="$_p3gone $_p3af"
+    fi
+done < "$tmp/p3.allow"
+_p3na=$(grep -c . "$tmp/p3.allow")
+if [ -z "$_p3gone" ] && [ "$_p3na" -eq "$P3_ALLOWED" ]; then
+    t_ok "each of the $P3_ALLOWED named lines is still in the tree as it was read, so each name still stands for the guard beside it"
+else
+    t_fail "the list of defined casts has drifted: $_p3na entries (want $P3_ALLOWED); no longer a P3 line of its file:$_p3gone -- a line that changed must be read again before its name is kept"
 fi
 
 t_done

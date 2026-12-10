@@ -4,6 +4,7 @@
 /* test_json.c - exercises the in-tree cJSON-API implementation and the jc_json
  * wrapper. NOT vendored: src/json/cJSON.{c,h} is original code (M171). */
 
+#include <float.h>
 #include <limits.h>
 
 #include "jc_test.h"
@@ -21,6 +22,15 @@ void test_json_trailing_garbage(void); /* M1078: run from test_main.c */
  * new cJSON_jc_*_max_nodes symbols, which do not exist yet, so this TU fails
  * to link. */
 static void test_json_node_cap(void);
+static void test_json_parse_null_flag(void); /* M1278 (ireko course 4b.2) */
+static void test_json_replace_last(void);
+static void test_json_print_large(void);
+static void test_json_number_grammar(void);
+static void test_json_number_len(void);
+static void test_json_number_lenient_nonfinite(void);
+static void test_json_census_counts(void); /* M1281 (ireko course 4c) */
+static void test_m1285_citation_tooth(void);  /* M1285 (ireko course 4c.h.i.) */
+static void test_m1293_lenient_population_tooth(void); /* M1293 (ireko course 4c.h, L6) */
 
 void test_json(void)
 {
@@ -98,6 +108,15 @@ void test_json(void)
     /* M1089: the per-parse node-count cap (A-06). Runs inside test_json so no
      * new test_main.c entry is needed. */
     test_json_node_cap();
+    test_json_parse_null_flag(); /* M1278 (ireko course 4b.2) */
+    test_json_replace_last();
+    test_json_print_large();
+    test_json_number_grammar();
+    test_json_number_len();
+    test_json_number_lenient_nonfinite(); /* M1280 (ireko course 4b.4) */
+    test_json_census_counts(); /* M1281 (ireko course 4c) */
+    test_m1285_citation_tooth(); /* M1285 (ireko course 4c.h.i.) */
+    test_m1293_lenient_population_tooth(); /* M1293 (ireko course 4c.h, L6) */
 
     /* M1113 (A-13): duplicate object keys -- the accessor is LAST-WRITE-WINS.
      *
@@ -148,6 +167,388 @@ void test_json(void)
             cJSON_Delete(dup);
         }
     }
+}
+
+/* An object may hold a key twice, and then every READ returns the LAST member
+ * with it (M1113). A replace by key must change that same member: the one a
+ * reader gets. Until 2026-12-04 it changed the FIRST, so a replace reported
+ * success and no read saw it (`config set` on a config file holding the key
+ * twice; the merge of a project config over such a global one; a model's
+ * stringified argument given twice). Three shapes: the key twice, the key
+ * twice with a member between, and the key once in the last place (the
+ * cached tail must follow). */
+static void test_json_replace_last(void)
+{
+    cJSON *o = cJSON_Parse("{\"x\":1,\"x\":2}");
+    char *s;
+
+    if (JC_REQUIRE(o != NULL)) {
+        JC_CHECK(cJSON_ReplaceItemInObject(o, "x", cJSON_CreateNumber(3)) == 1);
+        JC_CHECK(cJSON_GetObjectItem(o, "x") != NULL &&
+                 cJSON_GetObjectItem(o, "x")->valuedouble == 3.0);
+        s = cJSON_PrintUnformatted(o);
+        JC_CHECK(s != NULL && strcmp(s, "{\"x\":1,\"x\":3}") == 0);
+        free(s);
+        /* the replaced member was the last: an append lands behind it */
+        cJSON_AddNumberToObject(o, "y", 4);
+        s = cJSON_PrintUnformatted(o);
+        JC_CHECK(s != NULL && strcmp(s, "{\"x\":1,\"x\":3,\"y\":4}") == 0);
+        free(s);
+    }
+    cJSON_Delete(o);
+
+    o = cJSON_Parse("{\"x\":1,\"m\":0,\"x\":2,\"z\":9}");
+    if (JC_REQUIRE(o != NULL)) {
+        JC_CHECK(cJSON_ReplaceItemInObject(o, "x", cJSON_CreateString("new")) == 1);
+        s = cJSON_PrintUnformatted(o);
+        JC_CHECK(s != NULL &&
+                 strcmp(s, "{\"x\":1,\"m\":0,\"x\":\"new\",\"z\":9}") == 0);
+        free(s);
+    }
+    cJSON_Delete(o);
+
+    /* no member with the key: nothing changes, and the caller keeps the item */
+    o = cJSON_Parse("{\"x\":1}");
+    if (JC_REQUIRE(o != NULL)) {
+        cJSON *spare = cJSON_CreateNumber(7);
+        JC_CHECK(cJSON_ReplaceItemInObject(o, "nope", spare) == 0);
+        cJSON_Delete(spare);
+        s = cJSON_PrintUnformatted(o);
+        JC_CHECK(s != NULL && strcmp(s, "{\"x\":1}") == 0);
+        free(s);
+    }
+    cJSON_Delete(o);
+}
+
+/* A finite number prints as a number, however large (card [86]).
+ *
+ * The printer answered `null` for every value above 1e300 in magnitude. Its
+ * comment spoke of NaN and infinity, which JSON cannot write; the test also
+ * caught every FINITE double from 1e300 up to DBL_MAX (1.797e308), so
+ * `[1e301]` came back as `[null]`: the value did not lose digits, it changed
+ * type. jichi re-prints JSON it did not write (`config set` rewrites a whole
+ * config; the Anthropic dialect re-prints a tool call's input), so a tool
+ * would have read null where a model sent a number. Found by the JSON
+ * course (chapter 4), 2026-11-17; fixed 2026-12-04 with DBL_MAX as the
+ * bound, which is what "not infinity" means for a double. */
+static void test_json_print_large(void)
+{
+    static const char *const finite[6] = {
+        "1e301", "-1e301", "1.7976931348623157e308",
+        "-1.7976931348623157e308", "1e300", "2.5e305"
+    };
+    int i;
+    for (i = 0; i < 6; i++) {
+        cJSON *a = cJSON_Parse(finite[i]);
+        if (JC_REQUIRE(a != NULL && cJSON_IsNumber(a))) {
+            char *text = cJSON_PrintUnformatted(a);
+            cJSON *b = (text != NULL) ? cJSON_Parse(text) : NULL;
+            JC_CHECK(text != NULL && strcmp(text, "null") != 0);
+            JC_CHECK(b != NULL && cJSON_IsNumber(b) &&
+                     memcmp(&a->valuedouble, &b->valuedouble,
+                            sizeof(double)) == 0);
+            cJSON_Delete(b);
+            free(text);
+        }
+        cJSON_Delete(a);
+    }
+    /* built, not parsed: the same printer */
+    {
+        cJSON *n = cJSON_CreateNumber(DBL_MAX);
+        if (JC_REQUIRE(n != NULL)) {
+            char *text = cJSON_PrintUnformatted(n);
+            JC_CHECK(text != NULL && strcmp(text, "1.7976931348623157e+308") == 0);
+            free(text);
+        }
+        cJSON_Delete(n);
+    }
+    /* what JSON cannot write still prints as null: an overflow to infinity
+     * (both signs) and a NaN */
+    {
+        cJSON *inf = cJSON_Parse("[1e400,-1e400]");
+        double zero = 0.0;
+        cJSON *nan = cJSON_CreateNumber(zero / zero);
+        if (JC_REQUIRE(inf != NULL && nan != NULL)) {
+            char *t1 = cJSON_PrintUnformatted(inf);
+            char *t2 = cJSON_PrintUnformatted(nan);
+            JC_CHECK(t1 != NULL && strcmp(t1, "[null,null]") == 0);
+            JC_CHECK(t2 != NULL && strcmp(t2, "null") == 0);
+            free(t1);
+            free(t2);
+        }
+        cJSON_Delete(inf);
+        cJSON_Delete(nan);
+    }
+}
+
+/* Number text must be a number as a whole (card [87]).
+ *
+ * The parser copies the bytes that can stand in a number ([0-9+-.eE]) and
+ * hands them to strtod. It did not ask strtod how far it read, so text that
+ * is no number was accepted and the unread part dropped: `{"offset":10-5}`
+ * read 10, `[1e5e5]` read 100000, `[-]` read 0. A wrong value that looks like
+ * a right one. Now the whole token must be read, or the document is refused.
+ *
+ * What stays accepted, on purpose: `+5`, `01`, `.5` and `1.` are not JSON,
+ * and each has exactly one reading; strtod reads them whole. jichi reads what
+ * people and models write leniently where the meaning is not in doubt, and
+ * refuses where it would have to guess. */
+static void test_json_number_grammar(void)
+{
+    static const char *const refused[14] = {
+        "[10-5]", "{\"offset\":10-5}", "[1-2]", "[1.2.3]", "[1e5e5]",
+        "[1e]", "[1e+]", "[-]", "[+]", "[--5]", "[e]", "[.]", "[-e1]", "[1e5.5]"
+    };
+    static const char *const lenient[4] = { "[+5]", "[01]", "[.5]", "[1.]" };
+    static const double lenient_val[4] = { 5.0, 1.0, 0.5, 1.0 };
+    static const char *const valid[6] = {
+        "[0]", "[-0]", "[-0.5e-3]", "[1E5]", "[12.5e+3]", "[1e-400]"
+    };
+    int i;
+    for (i = 0; i < 14; i++) {
+        cJSON *a = cJSON_Parse(refused[i]);
+        JC_CHECK(a == NULL);
+        cJSON_Delete(a);
+    }
+    for (i = 0; i < 4; i++) {
+        cJSON *a = cJSON_Parse(lenient[i]);
+        JC_CHECK(a != NULL && cJSON_GetArraySize(a) == 1 &&
+                 cJSON_GetArrayItem(a, 0)->valuedouble == lenient_val[i]);
+        cJSON_Delete(a);
+    }
+    for (i = 0; i < 6; i++) {
+        cJSON *a = cJSON_Parse(valid[i]);
+        JC_CHECK(a != NULL && cJSON_GetArraySize(a) == 1 &&
+                 cJSON_IsNumber(cJSON_GetArrayItem(a, 0)));
+        cJSON_Delete(a);
+    }
+    /* the longest token the parser takes (63 bytes) is still read whole */
+    {
+        cJSON *a = cJSON_Parse(
+            "[123456789012345678901234567890123456789012345678901234567890123]");
+        JC_CHECK(a != NULL && cJSON_GetArraySize(a) == 1);
+        cJSON_Delete(a);
+    }
+}
+
+/* M1277, card [214]: the parse_number number-length limit is NAMED.
+ *
+ * Before this milestone the 63 was an accidental value (`sizeof(buf) - 1` on
+ * a 64-byte stack buffer): nothing named it, and the refusal side (a 64-digit
+ * number) was pinned by no test. Now a constant, JC_JSON_MAX_NUMBER_LEN,
+ * drives both the buffer size and the loop bound. The 63/64 boundary itself
+ * is a CONTROL here (cells c and d pass before AND after -- the behaviour is
+ * byte-identical); the new teeth are the name and the size (cells a and b,
+ * red before the fix, because the constant and the sized buffer do not yet
+ * exist). A perturbation of the constant's value reds a control instead:
+ * 62 reds cell c, 64 reds cell d.
+ *
+ * C89: the source is slurped with fopen/fread into a static buffer,
+ * NUL-terminated, searched with a fixed-string search; no sprintf. The
+ * 64- and 100-digit literals are split string concatenations (each physical
+ * line stays short). */
+static void test_json_number_len(void)
+{
+    static char src[48 * 1024]; /* src/json/cJSON.c is ~43 KB */
+    FILE *f = fopen("src/json/cJSON.c", "rb");
+    size_t got;
+    char *hay;
+    if (f != NULL) {
+        got = fread(src, 1, sizeof(src) - 1, f);
+        fclose(f);
+        src[got] = '\0';
+    } else {
+        src[0] = '\0';
+    }
+    hay = src;
+    /* Cell a (the NAME, RED pre-fix): the constant is in the source. */
+    JC_CHECK(strstr(hay, "JC_JSON_MAX_NUMBER_LEN") != NULL);
+    /* Cell b (the SIZE, RED pre-fix): the buffer is sized FROM the constant
+     * -- the exact post-fix text, not `char buf[64]`. */
+    JC_CHECK(strstr(hay, "char buf[JC_JSON_MAX_NUMBER_LEN + 1]") != NULL);
+    /* Cell c (control, GREEN pre- and post-fix): the 63-digit number is
+     * still read whole -- the exact literal test_json_number_grammar uses. */
+    {
+        cJSON *a = cJSON_Parse(
+            "[123456789012345678901234567890123456789012345678901234567890123]");
+        JC_CHECK(a != NULL && cJSON_GetArraySize(a) == 1);
+        cJSON_Delete(a);
+    }
+    /* Cell d (the refusal, pinned for the first time, GREEN pre- and
+     * post-fix): a 64-digit and a 100-digit number are both refused. The
+     * mechanism is the number's 64th byte left in the stream, which trips
+     * the container/end check -- not the value (a 64-digit integer is a
+     * finite double). */
+    {
+        cJSON *a = cJSON_Parse(
+            "[1234567890123456789012345678901234"
+            "567890123456789012345678901234]");
+        JC_CHECK(a == NULL);
+        cJSON_Delete(a);
+    }
+    {
+        cJSON *a = cJSON_Parse(
+            "[1234567890123456789012345"
+            "6789012345678901234567890"
+            "1234567890123456789012345"
+            "6789012345678901234567890]");
+        JC_CHECK(a == NULL);
+        cJSON_Delete(a);
+    }
+}
+
+/* M1281 (ireko course 4c): the byte-tooth for cJSON.c's two stale capacity
+ * counts -- "a malloc'd 64-byte node" (72 since M1085's cached tail member)
+ * and "each of those has five return points" (parse_object has seven). The
+ * fix is comment-only in ONE file (src/json/cJSON.c), so the test reads that
+ * file's bytes and asserts on the exact comment text -- test_json_number_len's
+ * mechanism (fopen/fread into a static buffer, NUL-terminated, strstr; no
+ * sprintf). The post-fix strings are the note's byte-exact lines, so the
+ * follow-up fix commit must match them.
+ *
+ * RED pre-fix: cells A-D (the stale node size is still present, the new one
+ * absent; the stale "each of those has five" still present, the corrected
+ * counts absent). GREEN pre- and post-fix: cell E -- :117's "64-byte buffer"
+ * is the PRE-M1277 char buf[64] in parse_number, a historical statement that
+ * stays, so the fix must change the NODE count without touching it. No
+ * behaviour control: test_json_depth_limit already pins the M472 behaviour the
+ * comment documents, and a comment edit cannot change it. */
+static void test_json_census_counts(void)
+{
+    static char src[48 * 1024]; /* src/json/cJSON.c is ~43 KB */
+    FILE *f = fopen("src/json/cJSON.c", "rb");
+    size_t got;
+    char *hay;
+    if (f != NULL) {
+        got = fread(src, 1, sizeof(src) - 1, f);
+        fclose(f);
+        src[got] = '\0';
+    } else {
+        src[0] = '\0';
+    }
+    hay = src;
+    /* Cell A (RED pre-fix): the stale node size is gone. */
+    JC_CHECK(strstr(hay, "malloc'd 64-byte node") == NULL);
+    /* Cell B (RED pre-fix): the new node size is present -- the note's
+     * byte-exact post-fix line. */
+    JC_CHECK(strstr(hay, "72-byte node") != NULL);
+    /* Cell C (RED pre-fix): the stale "each of those has five" claim is gone. */
+    JC_CHECK(strstr(hay, "each of those has five") == NULL);
+    /* Cell D (RED pre-fix): the corrected counts are present -- parse_array
+     * five, parse_object seven, exactly as the note spells them. */
+    JC_CHECK(strstr(hay, "parse_array has five return") != NULL);
+    JC_CHECK(strstr(hay, "parse_object seven") != NULL);
+    /* Cell E (control, GREEN pre- and post-fix): the historical 64-byte
+     * BUFFER at :117 is untouched -- it pins the fix to the NODE count. */
+    JC_CHECK(strstr(hay, "64-byte buffer") != NULL);
+}
+
+/* M1285 (ireko course 4c.h.i.): the byte-tooth for the two stale
+ * number_to_int line citations -- include/jc_json.h:86 and
+ * src/json/jc_json.c:101 both cited "src/json/cJSON.c:282", but the
+ * definition drifted (the M1277 block and the M1281 comment landed above
+ * it) and now sits at src/json/cJSON.c:383. Same mechanism as
+ * test_json_census_counts: fopen/fread each file into a static 64 KB buffer
+ * (the header is 5.4 KB, the wrapper .c 6.9 KB, cJSON.c 44.2 KB), NUL-
+ * terminated, strstr.
+ *
+ * RED pre-fix: cells A-D (the stale :282 citation still present in both
+ * files; the corrected :383 citation absent from both). GREEN pre- and
+ * post-fix: cell E -- the cited function still exists where cited, so the
+ * tooth cannot go green by pointing at nothing. No behaviour test owed: the
+ * citation is a source comment (the clamp is pinned by the M1077 cells), and
+ * a comment edit cannot change a rendered byte. */
+static void test_m1285_citation_tooth(void)
+{
+    static char hdr[64 * 1024];
+    static char wrp[64 * 1024];
+    static char cjn[64 * 1024];
+    FILE *f = fopen("include/jc_json.h", "rb");
+    FILE *g = fopen("src/json/jc_json.c", "rb");
+    FILE *h = fopen("src/json/cJSON.c", "rb");
+    size_t got;
+    if (f != NULL) {
+        got = fread(hdr, 1, sizeof(hdr) - 1, f);
+        fclose(f);
+        hdr[got] = '\0';
+    } else {
+        hdr[0] = '\0';
+    }
+    if (g != NULL) {
+        got = fread(wrp, 1, sizeof(wrp) - 1, g);
+        fclose(g);
+        wrp[got] = '\0';
+    } else {
+        wrp[0] = '\0';
+    }
+    if (h != NULL) {
+        got = fread(cjn, 1, sizeof(cjn) - 1, h);
+        fclose(h);
+        cjn[got] = '\0';
+    } else {
+        cjn[0] = '\0';
+    }
+    /* Cell A (RED pre-fix): the stale citation is gone from the HEADER. */
+    JC_CHECK(strstr(hdr, "cJSON.c:282") == NULL);
+    /* Cell B (RED pre-fix): the stale citation is gone from the WRAPPER. */
+    JC_CHECK(strstr(wrp, "cJSON.c:282") == NULL);
+    /* Cell C (RED pre-fix): the corrected citation is present in the HEADER
+     * -- the note's byte-exact post-fix sentence. */
+    JC_CHECK(strstr(hdr, "number_to_int (src/json/cJSON.c:383)") != NULL);
+    /* Cell D (RED pre-fix): the corrected citation is present in the
+     * WRAPPER. */
+    JC_CHECK(strstr(wrp, "cJSON.c:383") != NULL);
+    /* Cell E (control, GREEN pre- and post-fix): the cited function still
+     * exists where cited -- it pins the TO of the citation. */
+    JC_CHECK(strstr(cjn, "static int number_to_int(double val)") != NULL);
+}
+
+/* M1293 (ireko course 4c.h, L6): the byte-tooth for the lenient-bool
+ * header's population sentence -- include/jc_json.h, the contract block atop
+ * jc_json_get_bool_lenient, named a HUMAN or a FOREIGN PROGRAM and listed
+ * three members (config files, another agent's config being converted, an
+ * MCP server's isError) but dropped a MODEL: the population CLAUDE.md's
+ * who-wrote-this-JSON rule and tu_arg_bool (M530) both carry. Same mechanism
+ * as test_m1285_citation_tooth: fopen/fread the header into a static 64 KB
+ * buffer (it is 5.4 KB), NUL-terminated, strstr.
+ *
+ * RED pre-fix: cells A-C (the stale two-writer opening still present; the
+ * stale converted-to-MCP adjacency still present; the fourth member, a
+ * model's tool arguments, absent). GREEN pre- and post-fix: cells D-F -- the
+ * M519 population above the sentence, the M534 word dialect in the first
+ * sentence, and the strict-boundary sentence, all untouched by the rewrap.
+ * No behaviour test owed: the population sentence is a source comment, and
+ * a comment edit cannot change a rendered byte. */
+static void test_m1293_lenient_population_tooth(void)
+{
+    static char hdr[64 * 1024];
+    FILE *f = fopen("include/jc_json.h", "rb");
+    size_t got;
+    if (f != NULL) {
+        got = fread(hdr, 1, sizeof(hdr) - 1, f);
+        fclose(f);
+        hdr[got] = '\0';
+    } else {
+        hdr[0] = '\0';
+    }
+    /* Cell A (RED pre-fix): the stale two-writer opening is gone -- the
+     * sentence now opens "a HUMAN, a FOREIGN PROGRAM or a MODEL writes". */
+    JC_CHECK(strstr(hdr, "a HUMAN or a FOREIGN PROGRAM writes") == NULL);
+    /* Cell B (RED pre-fix): the stale three-member adjacency is gone --
+     * "a model's tool arguments (M530)" now stands between the converted-
+     * config member and the MCP member. */
+    JC_CHECK(strstr(hdr, "converted, an MCP server's") == NULL);
+    /* Cell C (RED pre-fix): the fourth member is present. */
+    JC_CHECK(strstr(hdr, "a model's tool") != NULL);
+    /* Cell D (control, GREEN pre- and post-fix): the M519 population above
+     * the sentence is untouched. */
+    JC_CHECK(strstr(hdr, "FIFTEEN shipped examples") != NULL);
+    /* Cell E (control, GREEN pre- and post-fix): the M534 word dialect is
+     * still named in the first sentence. */
+    JC_CHECK(strstr(hdr, "\"yes\"/\"no\", \"on\"/\"off\", \"1\"/\"0\"") != NULL);
+    /* Cell F (control, GREEN pre- and post-fix): the strict-boundary
+     * sentence survives the rewrap. */
+    JC_CHECK(strstr(hdr, "Wire data from") != NULL);
 }
 
 /* A JSON number outside int's range must CLAMP, not cast.
@@ -699,5 +1100,176 @@ static void test_json_node_cap(void)
             cJSON_Delete(r);
         }
         free(a3000);
+    }
+}
+
+/* M1278 (ireko course 4b.2): cJSON_Parse(NULL) must clear the M1094 node-cap
+ * flag it leaves behind.
+ *
+ * The header contract (src/json/cJSON.h, M1094/G3) says the flag is "1 when
+ * the MOST RECENT cJSON_Parse call was refused by the per-parse node cap ...
+ * A parse that failed for any other reason (malformed JSON) reads 0." A
+ * cJSON_Parse(NULL) IS a call -- the most recent one -- and it is not a cap
+ * refusal, so the contract says it must read 0.
+ *
+ * RED before the fix: cJSON_Parse clears g_cjson_last_parse_refused_by_cap
+ * AFTER its NULL early return, so a cap-refused parse followed by
+ * cJSON_Parse(NULL) leaves the stale 1; cell a's final check (flag == 0
+ * after the NULL parse) fails. Cells b and c hold pre- AND post-fix: they
+ * pin that the NULL path corrupts neither the malformed-JSON reading (0)
+ * nor the success reading (0).
+ *
+ * Runs inside test_json so no new test_main.c entry is needed. The 2000-
+ * element array is built as a byte loop exactly as test_json_node_cap does. */
+static void test_json_parse_null_flag(void)
+{
+    size_t old;
+    char *a2000;
+    int i;
+    cJSON *r;
+    cJSON *n;
+    cJSON *m;
+
+    /* Cell a (the tooth): cap-refused parse, then cJSON_Parse(NULL) must
+     * read 0, not the previous call's 1. */
+    old = cJSON_jc_get_max_nodes();
+    a2000 = (char *)malloc((size_t)2000 * 3 + 8);
+    if (JC_REQUIRE(a2000 != NULL)) {
+        char *w = a2000;
+        *w++ = '[';
+        for (i = 0; i < 2000; i++) {
+            if (i > 0) *w++ = ',';
+            *w++ = '0';
+        }
+        *w++ = ']';
+        *w = '\0';
+
+        /* 2001 nodes against a cap of 1024: the cap must refuse it and the
+         * flag must read 1 -- this setup half must hold, or the fixture does
+         * not produce the state the defect needs. */
+        cJSON_jc_set_max_nodes(1024);
+        r = cJSON_Parse(a2000);
+        JC_CHECK(r == NULL);
+        JC_CHECK(cJSON_jc_parse_refused_by_cap() == 1);
+        cJSON_Delete(r);
+
+        /* The defect: a NULL argument is a call and not a cap refusal, so
+         * the flag must read 0 here -- the stale 1 is left by the pre-fix
+         * NULL early return. */
+        n = cJSON_Parse(NULL);
+        JC_CHECK(n == NULL);
+        JC_CHECK(cJSON_jc_parse_refused_by_cap() == 0);
+        cJSON_Delete(n);
+
+        cJSON_jc_set_max_nodes(old);
+        free(a2000);
+    }
+
+    /* Cell b (control: malformed): a malformed document after a NULL parse
+     * still reads 0 -- the NULL path did not corrupt the malformed path. */
+    n = cJSON_Parse(NULL);
+    JC_CHECK(n == NULL);
+    m = cJSON_Parse("[1,2"); /* missing close: malformed, not cap-refused */
+    JC_CHECK(m == NULL);
+    JC_CHECK(cJSON_jc_parse_refused_by_cap() == 0);
+    cJSON_Delete(m);
+
+    /* Cell c (control: success after NULL): a valid document after a NULL
+     * parse reads non-NULL with the flag at 0, and the next NULL parse
+     * keeps it 0 -- the flag's "most recent call" reading across a success,
+     * the direction the providers rely on. */
+    n = cJSON_Parse(NULL);
+    JC_CHECK(n == NULL);
+    m = cJSON_Parse("[1,2,3]");
+    JC_CHECK(m != NULL);
+    if (JC_REQUIRE(m != NULL)) {
+        JC_CHECK(cJSON_jc_parse_refused_by_cap() == 0);
+        cJSON_Delete(m);
+    }
+    n = cJSON_Parse(NULL);
+    JC_CHECK(n == NULL);
+    JC_CHECK(cJSON_jc_parse_refused_by_cap() == 0);
+}
+
+/* M1280 (ireko course 4b.4, card [223]): the lenient string reader must REFUSE
+ * a value that strtod reads as non-finite.
+ *
+ * strtod reads the WORDS "nan", "inf" and "-inf", and overflows a too-large
+ * literal such as "1e999", as NaN or plus/minus infinity. Until M1280 those
+ * were accepted by json_str_to_double as a number-in-a-string and reached
+ * jc_json_clamp_int, whose arms read NaN as 0 and +Inf as the type's max --
+ * and for read_file's limit, whose default is 0 = "no limit", a model's
+ * {"limit":"nan"} then read 0 and returned EVERY line: the door M168b closed
+ * for {"limit":"200 lines"}, reopened by a word. A JSON number is always
+ * finite (RFC 8259 has no NaN/Inf literal), so a string that reads
+ * non-finite is not a quantity the sender meant; it must fall through to the
+ * caller's default, exactly as prose does.
+ *
+ * The teeth are AT THE READER, not through read_file: read_file's limit
+ * default is 0 = "no limit", and both the bug (clamp NaN -> 0, Inf -> INT_MAX)
+ * and the fix (fall to dflt 0) read the whole file, so no end-to-end leg can
+ * tell them apart. The sentinel dflt (-1.0) makes a fall-through visible.
+ *
+ * Runs inside test_json so no new test_main.c entry is needed.
+ *
+ * RED pre-fix: the four non-finite cells return NaN / +Inf / -Inf / +Inf,
+ * so `== -1.0` fails, and the clamp-seam cell is clamp_int(+Inf) == INT_MAX,
+ * not 0. The controls hold pre- AND post-fix: hex 0x10 (finite) is still
+ * accepted, as are the M168b cases, and prose is still refused. */
+static void test_json_number_lenient_nonfinite(void)
+{
+    static const char *const nonfinite[4] = { "nan", "inf", "-inf", "1e999" };
+    int i;
+    for (i = 0; i < 4; i++) {
+        char doc[64];
+        cJSON *o = NULL;
+        jc_snprintf(doc, sizeof(doc), "{\"x\":\"%s\"}", nonfinite[i]);
+        o = jc_json_parse(doc);
+        if (JC_REQUIRE(o != NULL)) {
+            /* The tooth (RED pre-fix): refused, the sentinel default stands. */
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == -1.0);
+            cJSON_Delete(o);
+        }
+    }
+
+    /* Controls (GREEN pre- AND post-fix): finite strings are still numbers. */
+    {
+        cJSON *o = jc_json_parse("{\"x\":\"0x10\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == 16.0);
+            cJSON_Delete(o);
+        }
+        o = jc_json_parse("{\"x\":\"200.0\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == 200.0);
+            cJSON_Delete(o);
+        }
+        o = jc_json_parse("{\"x\":\" 7\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == 7.0);
+            cJSON_Delete(o);
+        }
+        o = jc_json_parse("{\"x\":\"200 lines\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == -1.0);
+            cJSON_Delete(o);
+        }
+        o = jc_json_parse("{\"x\":\"-0.5\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_get_num_lenient(o, "x", -1.0) == -0.5);
+            cJSON_Delete(o);
+        }
+    }
+
+    /* The clamp seam -- the named tu_arg_int path,
+     * clamp_int o get_num_lenient. RED pre-fix for "inf": the reader returns
+     * +Inf and clamp_int(+Inf) is INT_MAX; post-fix the reader refuses and
+     * the seam gets the dflt 0.0, which clamps to 0. */
+    {
+        cJSON *o = jc_json_parse("{\"x\":\"inf\"}");
+        if (JC_REQUIRE(o != NULL)) {
+            JC_CHECK(jc_json_clamp_int(jc_json_get_num_lenient(o, "x", 0.0)) == 0);
+            cJSON_Delete(o);
+        }
     }
 }

@@ -70,7 +70,9 @@ absolute). Globs are not expanded in this version.
 directory walk gives you rules by *place*; `instructions` gives you rules by
 *job*. jichi's own `docs/rules/` holds small task files — e.g.
 `docs/rules/reviewing.md`, loaded by the self-hosting review configs — on top of
-the root `CLAUDE.md`, which carries only what every session must not violate.
+the root `AGENTS.md`, this repository's rules home, which carries only what every
+session must not violate. The root `CLAUDE.md` is a one-line import of it that
+jichi does not read.
 
 Keep both halves small, and know why: **the assembled block is capped** (below),
 truncation is **silent**, and it takes the *tail* — so an oversized rules file

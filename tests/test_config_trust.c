@@ -85,6 +85,76 @@ static void test_filter(void)
     jc_arena_free(a);
 }
 
+/* The filter unlinks members with a function of its own, and the JSON layer
+ * appends at the object's cached `tail`. When the LAST member is the one that
+ * goes, the cache must go back to the member before it. Left on the unlinked
+ * member, the next append to the project object links the new member behind a
+ * node that is no longer in the object: for a narrowing key, into the parked
+ * set (leg 1); for a dropped key, behind freed memory (leg 2, which therefore
+ * only appends when the cache is right). Nothing in jichi appends to a
+ * filtered project object today; the test holds the invariant for the day
+ * something does. */
+static void test_filter_tail(void)
+{
+    struct jc_arena *a = jc_arena_new(0);
+    struct jc_vec ignored;
+    cJSON *proj;
+    cJSON *narrow;
+    const cJSON *lang;
+
+    /* leg 1: the last member is PARKED ("mode" is a narrowing key) */
+    proj = jc_json_parse("{\"language\":\"Deutsch\",\"mode\":\"plan\"}");
+    narrow = cJSON_CreateObject();
+    jc_vec_init(&ignored, sizeof(char *));
+    if (JC_REQUIRE(proj != NULL && narrow != NULL)) {
+        jc_cfgtrust_filter(proj, narrow, &ignored, a);
+        lang = jc_json_get_obj(proj, "language");
+        JC_CHECK(lang != NULL);
+        JC_CHECK(proj->tail == lang);
+        cJSON_AddStringToObject(proj, "added", "after the filter");
+        JC_CHECK(jc_json_get_obj(proj, "added") != NULL);
+        JC_CHECK(jc_json_get_obj(narrow, "added") == NULL);
+        JC_CHECK(cJSON_GetArraySize(proj) == 2);
+        JC_CHECK(cJSON_GetArraySize(narrow) == 1);
+    }
+    cJSON_Delete(proj);
+    cJSON_Delete(narrow);
+    jc_vec_free(&ignored);
+
+    /* leg 2: the last member is DROPPED (an unknown key: it is deleted) */
+    proj = jc_json_parse("{\"language\":\"Deutsch\",\"notAKey\":1}");
+    narrow = cJSON_CreateObject();
+    jc_vec_init(&ignored, sizeof(char *));
+    if (JC_REQUIRE(proj != NULL && narrow != NULL)) {
+        jc_cfgtrust_filter(proj, narrow, &ignored, a);
+        lang = jc_json_get_obj(proj, "language");
+        JC_CHECK(lang != NULL);
+        if (JC_REQUIRE(proj->tail == lang)) {
+            cJSON_AddStringToObject(proj, "added", "after the filter");
+            JC_CHECK(jc_json_get_obj(proj, "added") != NULL);
+            JC_CHECK(cJSON_GetArraySize(proj) == 2);
+        }
+    }
+    cJSON_Delete(proj);
+    cJSON_Delete(narrow);
+    jc_vec_free(&ignored);
+
+    /* leg 3: the ONLY member goes: the object is empty and its cache is NULL */
+    proj = jc_json_parse("{\"mode\":\"plan\"}");
+    narrow = cJSON_CreateObject();
+    jc_vec_init(&ignored, sizeof(char *));
+    if (JC_REQUIRE(proj != NULL && narrow != NULL)) {
+        jc_cfgtrust_filter(proj, narrow, &ignored, a);
+        JC_CHECK(proj->child == NULL);
+        JC_CHECK(proj->tail == NULL);
+    }
+    cJSON_Delete(proj);
+    cJSON_Delete(narrow);
+    jc_vec_free(&ignored);
+
+    jc_arena_free(a);
+}
+
 static void test_narrowing(void)
 {
     struct jc_arena *a = jc_arena_new(0);
@@ -206,6 +276,7 @@ void test_config_trust(void)
 {
     test_classification();
     test_filter();
+    test_filter_tail();
     test_narrowing();
     test_store();
 }

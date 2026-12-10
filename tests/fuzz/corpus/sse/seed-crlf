@@ -1,0 +1,5 @@
+event: message
+data: {"t":1}
+
+data: two
+

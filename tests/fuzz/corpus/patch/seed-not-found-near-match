@@ -1,0 +1,3 @@
+static int count_items(void)
+static int count_item(void)
+int n(void)

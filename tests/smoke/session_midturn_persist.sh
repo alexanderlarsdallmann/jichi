@@ -227,7 +227,8 @@ int fsync(int fd)
     return real(fd);
 }
 EOF
-if command -v cc >/dev/null 2>&1 && \
+if [ -d /proc/self/fd ] && \
+   command -v cc >/dev/null 2>&1 && \
    cc -shared -fPIC -o "$fswrap" "$tmp/fswrap.c" -ldl 2>"$tmp/fswrap.build"; then
     fcount="$tmp/fsync.count"; rm -f "$fcount"
     # A completed turn ends with a real jc_session_save -- the durable call we

@@ -172,7 +172,7 @@ jc_status jc_calib_load(struct jc_calib *c, const char *path)
         }
         ne.model_id = jc_arena_strdup(c->arena, item->string);
         ne.ratio = jc_calib_clamp(ratio);
-        ne.samples = (long)samples;
+        ne.samples = jc_json_clamp_long(samples);   /* the file can say 1e300 (F28) */
         if (ne.model_id != NULL) {
             jc_vec_push(&c->entries, &ne);
         }

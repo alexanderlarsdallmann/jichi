@@ -43,8 +43,10 @@ cd "$root"
 # an exclusion, so tests/smoke/smoke_lint.sh checks this table for stale entries.
 #
 #   faults, faults_net, faults_net_midstream -- SKIP without a FAULT=1 binary
-#   smoke_lint, project_records_lint, doc_commands_lint -- source/doc lints that
-#       mention "$BIN" in passing but assert over files, not over behaviour
+#   smoke_lint, project_records_lint, doc_commands_lint, argv_nullterm_lint --
+#       source/doc lints that mention "$BIN" in passing but assert over files,
+#       not over behaviour (argv_nullterm_lint: M1264's argv NULL-termination
+#       census; it never invokes $BIN, it scans src/ and its own fixtures)
 #   harness_repin_san -- builds its OWN sanitizer jichi-harness from the tree in
 #       its OWN git worktree (its header: 'its OWN git worktree of the tree, its
 #       OWN objects, its OWN build'), so the sweep's do-nothing binary swap
@@ -78,7 +80,63 @@ cd "$root"
 #       22-byte Direct leak the driver was written for) and its red-first in
 #       run 0129 (check 3 red on the unfixed tree, green after the three
 #       keep-all frees).
-EXCLUDE='faults faults_net faults_net_midstream smoke_lint project_records_lint doc_commands_lint harness_repin_san harness_push_truncation san_memory_safety harness_checkin_san'
+#   git_commit_trailers_san -- builds its OWN sanitizer jichi in its OWN git
+#       worktree (its header: 'its OWN git worktree of HEAD, its OWN objects,
+#       its OWN `make -j8 SAN=1 WERROR=1 jichi`'), so the sweep's do-nothing
+#       binary swap (JC_SMOKE_BIN/JC_SMOKE_HBIN) never reaches the subject it
+#       exercises -- it stays green against the hollow binary BY DESIGN. Its
+#       evidence that it can fail: M1251's red-first (the unfixed head ABORTS,
+#       rc 1, the tool's error undelivered -- the pinned heap-buffer-overflow
+#       frame jc_utf8_trunc_len <- commit_with_trailers <- commit_run), which
+#       the gate's red-first stage replays. It went STAYS GREEN against the
+#       hollow binary in the host gate sweep of 2026-12-02 09:52 on BATCH HF2
+#       (MUTANT_BASE=12018842), which is what this entry records.
+#   smoke_identity -- runs a THROWAWAY copy of the real run.sh against its own
+#       fake jichi in a scratch root (its header: 'a THROWAWAY copy of the real
+#       run.sh in a scratch dir, with a fake jichi and ONE fake driver'), and
+#       clears the inherited JC_SMOKE_BIN for that inner run, so the sweep's
+#       do-nothing binary swap (JC_SMOKE_BIN) never reaches the subject it
+#       exercises -- its $BIN guards check the tier binary's PRESENCE only,
+#       never its behaviour. It stays green against the hollow binary BY
+#       DESIGN. Its evidence that it can fail: M1259's red-first on the
+#       unfixed head (not ok 3 -- no 'smoke: identity changed' line -- and the
+#       tier verdict 'smoke: OK (0 drivers, 0 checks)' where a driver swapped
+#       the binary), which the gate's red-first stage replays. It went STAYS
+#       GREEN against the hollow binary in the host gate sweep of 2026-12-04
+#       00:13 on BATCH M1259+...+M1260 (MUTANT_BASE=d839b39a), which is what
+#       this entry records.
+#   smoke_timing -- runs a THROWAWAY copy of the real run.sh against its own
+#       fake jichi in a scratch root (the smoke_identity shape, M1262, three
+#       fake drivers of known durations) and clears the inherited
+#       JC_SMOKE_BIN/JC_SMOKE_EXTRA for both inner runs, so the sweep's
+#       do-nothing binary swap never reaches the subject it exercises -- its
+#       $BIN guards check the tier binary's PRESENCE only, never its
+#       behaviour. It stays green against the hollow binary BY DESIGN. Its
+#       evidence that it can fail: its red leg is its own throwaway-copy
+#       design -- at M1262's red commit the copy it runs is the UNFIXED
+#       run.sh, which prints no `smoke-time:` line, so not ok 2/3/8 fail on
+#       the unfixed head (one smoke-time line per driver, the ten-slowest
+#       section, the failed driver's timing line), green after the fix,
+#       which the gate's red-first stage replays.
+# this_bench_lint (M1264 batch, SV:0945): a pure tree lint over docs/
+# (a line ceiling on this machine's bench notes + its four red legs); it
+# never invokes the tier binary, so it stays green against the hollow
+# binary by construction -- the M1251 RED-gate shape, excluded like the
+# other tree lints above.
+# fuzz_deep_lint + fuzz_keep_lint (M1265 batch, P133-P136): self-build
+# drivers -- they compile the planted fuzz targets and a libFuzzer shim with
+# ${CC:-cc} / clang directly and replay BINARY = a self-built fuzz driver
+# (replay() at fuzz_keep_lint), never the tier $BIN. Against the sweep's
+# do-nothing $BIN their teeth are unaffected, so they stay green by
+# construction -- the M1251 self-build shape, excluded like smoke_timing.
+# runner_sigpipe_lint (M1265 batch, P132): a self-build driver -- it copies the
+# tree's run.sh + tests/tools into a scratch tier and hardwires the tier binary
+# into that scratch run (JC_SMOKE_BIN="$BIN" at its own line 84), which is the
+# sweep's hollow override being bypassed by design: the subject is the runner's
+# SIGPIPE disposition and sigdfl's contract, not the binary. Against the sweep's
+# do-nothing $BIN its teeth are unaffected, so it stays green by construction --
+# the M1251 self-build shape, excluded like smoke_timing.
+EXCLUDE='faults faults_net faults_net_midstream smoke_lint project_records_lint doc_commands_lint harness_repin_san harness_push_truncation san_memory_safety harness_checkin_san git_commit_trailers_san smoke_identity smoke_timing argv_nullterm_lint this_bench_lint fuzz_deep_lint fuzz_keep_lint runner_sigpipe_lint'
 
 tmp=${TMPDIR:-/tmp}/jc_mutant.$$
 mkdir -p "$tmp"

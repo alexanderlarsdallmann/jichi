@@ -104,6 +104,32 @@ int tu_arg_bool(const cJSON *args, const char *key, int dflt)
     return jc_json_get_bool_lenient(args, key, dflt);
 }
 
+int tu_arg_fence_note(const cJSON *args, const char *key, int *present,
+                      char *bad, jc_size badcap)
+{
+    int v = tu_arg_fence(args, key, present);
+
+    bad[0] = '\0';
+    if (*present && jc_json_get_bool_lenient(args, key, -2) == -2) {
+        char *txt = cJSON_PrintUnformatted(cJSON_GetObjectItem(args, key));
+        jc_size i = 0;
+
+        if (txt != NULL) {
+            /* ASCII only: a cut can then never split a character. */
+            for (i = 0; txt[i] != '\0' && i + 1 < badcap; i++) {
+                bad[i] = ((unsigned char)txt[i] >= 0x20 &&
+                          (unsigned char)txt[i] < 0x7f) ? txt[i] : '?';
+            }
+            free(txt);
+        }
+        if (i == 0 && badcap > 1) {
+            bad[i++] = '?';
+        }
+        bad[i] = '\0';
+    }
+    return v;
+}
+
 int tu_arg_fence(const cJSON *args, const char *key, int *present)
 {
     /* def-415 (the decision of 2026-11-17): a key that sets a fence and

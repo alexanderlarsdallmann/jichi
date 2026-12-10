@@ -1,0 +1,16 @@
+# words of the format the testparse target parses, one per line
+FAIL
+PASS
+ok\x20
+not ok\x20
+passed
+failed
+error:
+Tests run:
+Failures:
+--- FAIL:
+test result:
+\x20checks,\x20
+\x20failures
+1..
+\x20# SKIP

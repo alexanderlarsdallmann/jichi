@@ -789,6 +789,13 @@ fi
 # $tmp/tests/smoke/hold.sh) and whose cwd is $DIR/team. The tick waits (the
 # say names the pid); after it is killed the next tick proceeds. The process
 # is killed at the cell's end and in the trap (no leak).
+# The tick finds the team's smoke by each candidate's cwd, read from
+# /proc/<pid>/cwd: a system without /proc (FreeBSD, OpenBSD) cannot be asked,
+# and the wait never fires there -- a known limitation (FreeBSD 15.1 row,
+# 2026-12-07; DEFERRED), so the cell is skipped, saying why.
+if [ ! -d /proc/self ]; then
+t_skip_one "16: the team-smoke wait needs /proc/<pid>/cwd, which this system lacks (DEFERRED: the gate watcher's team-smoke wait on BSD)"
+else
 reset_stub
 mkdir -p "$DIR/team" "$tmp/tests/smoke" 2>/dev/null
 cat > "$tmp/tests/smoke/hold.sh" <<EOF
@@ -839,6 +846,7 @@ if [ -n "$GC_PID" ]; then
     else
         t_fail "16: the team-smoke wait misbehaved -- on the red tree the \`watch\` verb does not exist: $(tr '\n' ' ' < "$tmp/c16a.err" | head_bytes 160)"
     fi
+fi
 fi
 
 # --- 17: the start (behaviour 13) -------------------------------------------

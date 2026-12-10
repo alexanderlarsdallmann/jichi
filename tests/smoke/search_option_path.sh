@@ -103,7 +103,7 @@ mm_stop
 found=$(grep -h "file.txt" "$a2"/cap/req.* 2>/dev/null | grep -c . || true)
 { [ "${found:-0}" -ge 1 ]; } \
     && t_ok "2 normal path finds match" \
-    || t_fail "2 normal path: found=$found (red before D-31: the `--` separator is missing)"
+    || t_fail "2 normal path: found=$found (red before D-31: the \`--\` separator is missing)"
 
 # --- 3 (D-36, M1110): a PRESENT FIFO as the search path is refused, not hung --
 ws3="$tmp/ws3"; freshws "$ws3"

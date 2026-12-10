@@ -6,7 +6,8 @@ side by side: how long each took, where the time went, and what stayed the same 
 Each drive has its own pages, linked in section 7. Every number on this page comes from the drives' own
 records; section 8 says how it was produced.*
 
-*The harness-port drive is still running. Its numbers on this page are as of 2026-11-22 17:22 +0100.*
+*The harness-port drive ended 2026-12-06. Its numbers on this page are the whole drive to that end
+(its data sheet's "Final update" section shows how each was counted).*
 
 ---
 
@@ -33,17 +34,17 @@ A **drive** is a supervised run of jichi agents on one task list, for days.
 |---|---|---|---|---|
 | Task | fix the findings of a review of jichi's own code | build jichi's own drive harness | continue the hardening, now run by that harness | port the host's gate and push scripts into the harness |
 | Start | 2026-10-18 04:07 | 2026-10-23 20:16 | 2026-10-27 07:22 | 2026-11-05 23:04 |
-| End | 2026-10-23 20:05, paused at a switch point | 2026-10-27 05:37, stopped | 2026-11-05 16:16, paused since | running |
-| Wall clock | 136.0 h (5.67 days) | 82.3 h (3.43 days) | 224.9 h (9.37 days) | 402.3 h (16.76 days) so far |
-| Runs of the lead | 76 | 20 | 130 | 96 |
-| Milestone numbers | 82 (M960-M1047) | 12 (M1048-M1059) | 84 (M1060-M1143) | 67 (M1144-M1210) |
-| Landings on master | 11 | 7 | 20 | 30 |
-| Commits landed | 516 | 179 | 640 | 852 |
-| Lines landed (net, all files) | +45,763 / -1,059 | +39,565 / -118 | +62,798 / -1,298 | +179,358 / -1,311 |
-| Model calls of the team | 36,923 | 8,883 | 25,367 | 37,167 |
-| Input tokens, newly processed | 112.0 M | 38.4 M | 103.8 M | 163.9 M |
-| Input tokens served from the prompt cache | 3,611 M | 897 M | 2,227 M | 3,731 M |
-| Output tokens | 19.8 M | 12.3 M | 27.8 M | 53.0 M |
+| End | 2026-10-23 20:05, paused at a switch point | 2026-10-27 05:37, stopped | 2026-11-05 16:16, paused since | 2026-12-06, ended on its own goal (the closing batch lands after) |
+| Wall clock | 136.0 h (5.67 days) | 82.3 h (3.43 days) | 224.9 h (9.37 days) | 738.3 h (30.8 days, to the 2026-12-06 17:24 measurement cutoff) |
+| Runs of the lead | 76 | 20 | 130 | 206 (189 ended clean; 17 ended non-zero, twelve of them at start) |
+| Milestone numbers | 82 (M960-M1047) | 12 (M1048-M1059) | 84 (M1060-M1143) | 156 (M1144-M1299) |
+| Landings on master | 11 | 7 | 20 | 61 |
+| Commits landed | 516 | 179 | 640 | 2,046 |
+| Lines landed (net, all files) | +45,763 / -1,059 | +39,565 / -118 | +62,798 / -1,298 | +327,073 / -3,735 |
+| Model calls of the team | 36,923 | 8,883 | 25,367 | 74,317 |
+| Input tokens, newly processed | 112.0 M | 38.4 M | 103.8 M | 355.8 M |
+| Input tokens served from the prompt cache | 3,611 M | 897 M | 2,227 M | 7,412 M |
+| Output tokens | 19.8 M | 12.3 M | 27.8 M | 87.3 M |
 
 Times are local: UTC+2 until 2026-10-25, UTC+1 after it.
 

@@ -34,6 +34,16 @@ void      jc_sb_clear(struct jc_sb *b);          /* len = 0, keep capacity */
  * the provider). Under the bound it behaves exactly like jc_sb_clear. */
 void      jc_sb_clear_shrink(struct jc_sb *b, jc_size max_cap);
 jc_status jc_sb_reserve(struct jc_sb *b, jc_size extra);
+
+/* jc_sb_reserve, but the capacity never grows past `limit` bytes (the
+ * terminator included): a buffer with a known ceiling stops doubling AT it
+ * rather than one doubling beyond. jc_http's collect buffer has a 32 MiB
+ * ceiling, and a body that fills it to the byte used to double the block to
+ * 64 MiB for the terminator; on an allocator whose realloc copies (FreeBSD's
+ * jemalloc, measured 2026-12-09) the old and new blocks are then resident
+ * together. A need above `limit` is refused with JC_ERR_TOOBIG and the builder
+ * is untouched. `limit` 0 is no limit: exactly jc_sb_reserve. */
+jc_status jc_sb_reserve_within(struct jc_sb *b, jc_size extra, jc_size limit);
 jc_status jc_sb_append(struct jc_sb *b, const char *s);
 jc_status jc_sb_append_n(struct jc_sb *b, const char *s, jc_size n);
 jc_status jc_sb_append_char(struct jc_sb *b, char c);

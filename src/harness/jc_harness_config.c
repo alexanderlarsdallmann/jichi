@@ -759,6 +759,57 @@ jc_harness_config_load(const char *path, struct jc_harness_config *out,
                                                     opt_str(host, "ledgerAddress"));
             out->host_ledger_accept = dup_in_arena(a,
                                                    opt_str(host, "ledgerAccept"));
+            /* host.ledgerModels (P90): an array of prefixes, joined with
+             * line breaks; a lone string is one prefix (a person writes
+             * "jlu/" for a list of one); anything else is absent, and the
+             * commands that need the list refuse without it. */
+            {
+                const cJSON *lm = cJSON_GetObjectItem(host, "ledgerModels");
+                out->host_ledger_models = NULL;
+                if (lm != NULL && cJSON_IsString(lm) &&
+                    lm->valuestring != NULL) {
+                    out->host_ledger_models = dup_in_arena(a, lm->valuestring);
+                } else if (lm != NULL && cJSON_IsArray(lm)) {
+                    const cJSON *e;
+                    jc_size need = 1;
+                    char *buf;
+
+                    cJSON_ArrayForEach(e, lm) {
+                        if (cJSON_IsString(e) && e->valuestring != NULL) {
+                            need += (jc_size)strlen(e->valuestring) + 1;
+                        }
+                    }
+                    buf = (char *)jc_arena_calloc(a, need);
+                    if (buf != NULL) {
+                        jc_size n = 0;
+                        cJSON_ArrayForEach(e, lm) {
+                            if (cJSON_IsString(e) && e->valuestring != NULL) {
+                                jc_size l = (jc_size)strlen(e->valuestring);
+                                if (n > 0) {
+                                    buf[n++] = '\n';
+                                }
+                                memcpy(buf + n, e->valuestring, l);
+                                n += l;
+                            }
+                        }
+                        buf[n] = '\0';
+                        out->host_ledger_models = buf;
+                    }
+                }
+            }
+            /* The push's identity check (P88): the two dials as written,
+             * NULL when absent. The push reads the word and refuses one it
+             * does not know. */
+            out->host_push_identity = dup_in_arena(a,
+                                                   opt_str(host, "pushIdentity"));
+            out->host_push_identity_work =
+                dup_in_arena(a, opt_str(host, "pushIdentityWork"));
+            /* The mirror-fetch identity check (M1287): the dial as written,
+             * NULL when absent (absent = off, byte-for-byte today's fetch).
+             * The fetch reads the word and refuses one it does not know
+             * (exit 2), the push's dials' idiom. */
+            out->host_mirror_identity =
+                dup_in_arena(a, opt_str(host, "mirrorIdentity"));
             /* The sweep stage's shimmable surfaces (M1154 T5, wave 2): the
              * ledgerAddress/ledgerAccept idiom -- opt_str as-is, NULL when
              * absent. The loader does NOT refuse them: the command decides
@@ -797,6 +848,18 @@ jc_harness_config_load(const char *path, struct jc_harness_config *out,
                 dup_in_arena(a, opt_str(host, "redfirstRun"));
             out->host_redfirst_unit_run =
                 dup_in_arena(a, opt_str(host, "redfirstUnitRun"));
+            /* The reviewer's shimmable surfaces (M1232, H14, wave 1): the
+             * redfirst idiom -- opt_str as-is, NULL when absent. The loader
+             * does NOT refuse them: the command decides (an absent reviewJichi
+             * means the real jichi binary; an absent reviewModel means qwen27b,
+             * the 2026-11-05 measurement; an absent reviewRun means the step
+             * is skipped with the named reason). */
+            out->host_review_jichi =
+                dup_in_arena(a, opt_str(host, "reviewJichi"));
+            out->host_review_model =
+                dup_in_arena(a, opt_str(host, "reviewModel"));
+            out->host_review_run =
+                dup_in_arena(a, opt_str(host, "reviewRun"));
             /* The re-pin's shimmable surfaces (M1203, H11, wave 2): the
              * redfirst idiom -- opt_str as-is, NULL when absent. The loader
              * does NOT refuse them: the command decides (the note's CHANGED

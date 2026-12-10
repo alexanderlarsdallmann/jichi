@@ -1,0 +1,9 @@
+# words of the format the glob target parses, one per line
+*
+**
+**/
+?
+/
+\n
+*a
+/**

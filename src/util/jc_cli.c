@@ -282,7 +282,9 @@ void jc_fmt_elapsed(double secs, char *buf, jc_size cap)
         jc_snprintf(buf, cap, "%.1fs", secs);
         return;
     }
-    t = (long)secs;   /* floor: a stopwatch shows 1m 29s until 90 arrives */
+    t = jc_json_clamp_long(secs);   /* floor: a stopwatch shows 1m 29s until 90
+                                     * arrives; the clamp, so that a caller's
+                                     * huge value is LONG_MAX and not undefined */
     if (t < 3600) {
         jc_snprintf(buf, cap, "%ldm %02lds", t / 60, t % 60);
         return;

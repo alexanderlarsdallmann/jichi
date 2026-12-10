@@ -412,6 +412,23 @@ void jc_env_budget_notice_render(const struct jc_envelope *e, long now,
 const char *jc_env_budget_name(enum jc_env_budget b);
 const char *jc_env_outcome_name(enum jc_env_outcome o);
 
+/* The outcome word of a run's END record: the journal's `end` event and
+ * telemetry's `turn_end`. The envelope has no terminal value for a run that
+ * was interrupted, so its outcome is still JC_ENV_RUNNING at the end, and
+ * jc_env_outcome_name() names that "running". Written into an end record,
+ * that word listed a run which had ended as running, for ever, in `jichi
+ * runs` (the review of 2026-11-24, F30; the operator's decision of
+ * 2026-11-27). `stop` is the run's stop reason in its wire spelling
+ * (jc_run_stop_wire). When `o` is JC_ENV_RUNNING and the stop reason is one
+ * of the three that end a run without a terminal outcome -- "interrupted", and
+ * the two failed model calls "error" and "timeout" -- the stop reason's own
+ * word is returned (the same pointer, so it lives as long as `stop`). In every
+ * other case jc_env_outcome_name(o): a terminal outcome is never renamed, and
+ * a NULL or any other stop word changes nothing. NOT for the live status of a
+ * run in progress, where "running" is the truth. Never NULL. Pure;
+ * unit-tested. */
+const char *jc_env_end_outcome_name(enum jc_env_outcome o, const char *stop);
+
 /* M92: a human-facing label composing the outcome with the terminal DISPOSITION
  * (was the work kept or reverted?), for operator-facing summaries where the bare
  * `outcome` misleads -- a budget-sized `--auto` increment normally ends

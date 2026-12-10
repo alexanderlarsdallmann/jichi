@@ -5,6 +5,7 @@
 
 #include "jc_test.h"
 #include "jc_control.h"
+#include "jc_app.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -195,6 +196,76 @@ static void test_status_snapshot(void)
         JC_CHECK(strstr(line, "\"injected\":3") != NULL);      /* M1045 */
         JC_CHECK(strstr(line, "\"queued_injects\":1") != NULL); /* M1045 */
         free(line);
+    }
+
+    /* F22, second step: per task, notes_accepted is always in the batch
+     * object; notes_read only when it is known (-1 = the task is live, or it
+     * ended without a result). An absent member, never a 0. */
+    {
+        static struct jc_pool_snap snap;   /* static: 32 tasks, off the stack */
+
+        memset(&snap, 0, sizeof snap);
+        snap.total = 3;
+        snap.done = 2;
+        snap.tasks[0].i = 0; snap.tasks[0].live = 1;
+        snap.tasks[0].notes_accepted = 2; snap.tasks[0].notes_read = -1;
+        snap.tasks[1].i = 1;
+        snap.tasks[1].notes_accepted = 2; snap.tasks[1].notes_read = 1;
+        snap.tasks[2].i = 2;
+        snap.tasks[2].notes_accepted = 0; snap.tasks[2].notes_read = 0;
+        s.batch = &snap;
+        line = jc_control_build_status(&s);
+        s.batch = NULL;
+        JC_CHECK(line != NULL);
+        if (line != NULL) {
+            const char *t0 = strstr(line, "\"i\":0");
+            const char *t1 = strstr(line, "\"i\":1");
+            const char *t2 = strstr(line, "\"i\":2");
+
+            JC_CHECK(t0 != NULL && t1 != NULL && t2 != NULL);
+            if (t0 != NULL && t1 != NULL && t2 != NULL) {
+                const char *r0 = strstr(t0, "\"notes_read\"");
+                const char *a0 = strstr(t0, "\"notes_accepted\":2");
+
+                /* task 0: accepted 2; the first notes_read in the line
+                 * belongs to task 1 */
+                JC_CHECK(a0 != NULL && a0 < t1);
+                JC_CHECK(r0 != NULL && r0 > t1);
+                JC_CHECK(strstr(t1, "\"notes_read\":1") != NULL &&
+                         strstr(t1, "\"notes_read\":1") < t2);
+                JC_CHECK(strstr(t2, "\"notes_accepted\":0") != NULL);
+                JC_CHECK(strstr(t2, "\"notes_read\":0") != NULL);
+            }
+            free(line);
+        }
+    }
+
+    /* F38: how many accepted notes no request carried. Still queued, plus
+     * folded by the LEAD and not sent; a pool child's counters (no lead
+     * fold) are not the lead's notes. */
+    {
+        struct jc_control uc;
+        static struct jc_app ua;   /* static: a large struct, off the stack */
+
+        memset(&uc, 0, sizeof uc);
+        memset(&ua, 0, sizeof ua);
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 0);
+        JC_CHECK(jc_control_unapplied(NULL, NULL) == 0);
+        uc.pending_notes = 2;                       /* queued at the end */
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 2);
+        JC_CHECK(jc_control_unapplied(NULL, &uc) == 2);
+        uc.pending_notes = 0;
+        uc.folded_notes = 3; ua.pool_notes_folded = 3; ua.pool_notes_sent = 3;
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 0);   /* all sent */
+        ua.pool_notes_sent = 1;
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 2);   /* two folded, unsent */
+        uc.pending_notes = 1;
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 3);   /* and one queued */
+        uc.pending_notes = 0;
+        uc.folded_notes = 0;                        /* the gap is not the lead's */
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 0);
+        uc.folded_notes = 1;                        /* never more than it folded */
+        JC_CHECK(jc_control_unapplied(&ua, &uc) == 1);
     }
 
     /* Unbounded run: zero caps are omitted from the wire. */

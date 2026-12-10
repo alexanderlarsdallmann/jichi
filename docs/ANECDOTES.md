@@ -7874,3 +7874,173 @@ trigger, and check later that it happened by looking at the result, not at the r
 **The lesson.** *A handover is done when its files are in the tree.* An instruction to do it later is a handover with
 no owner: the sender has let go of it, and the receiver is waiting for an event that nobody will announce. The
 project's rule "report the effect, never the attempt" applies to the person who hands work over, too.
+
+## 132. The compiler that updated itself (2026-12-01)
+
+**The setting.** In the harness-port drive, a team led by jichi (on a local model) declares a batch READY, and the
+host's gate runs `make ci` on that exact commit before `master` may move. One stage of `make ci` grades the
+curriculum: for every graded task, the starting state must be rejected and the reference solution accepted. Six of
+those tasks are in Zig: the migration track's 25 and 26, and the Zig systems course, 55 to 58. On the gate's host,
+`zig` on the PATH was the snap package, following its `latest/edge` channel.
+
+**The symptom.** From 2026-12-01 02:51 to 12:23, four gates in a row were red on the same line:
+`25-extend-in-zig.md solution accepted: wanted exit 0, got 1`. The runner retried it alone, and it failed there too,
+so it was not load. The batches changed between the gates, and the failure did not.
+
+**The dead ends.**
+- **The batch was suspected first,** as a red gate usually means the batch. The lead's first
+  fix (M1241) added a probe that the gate's zig can compile at all. The probe passed, and the gate was red again.
+- **The question went to the wrong reader.** The lead's container has no zig, so it could not tell its two readings
+  apart (a broken solution, or a zig that cannot build it). At 12:55 it wrote in its LOG that the supervisor had to
+  check the zig on the host. The supervisor had been told to keep its token use to a minimum that week, read no LOG,
+  and did not answer.
+- **The second fix made the gate honest, and quiet.** M1241-b made the probe run the very commands the task grades.
+  With that zig they failed, so the gate now skipped all six Zig tasks: "skipped the Zig extras 25/26 + systems course
+  55-58 (zig not usable here -- zig version 0.18.0-dev.1345...)". The next gate was green, and the batch landed at
+  18:34.
+
+**The root cause.** The snap's `edge` channel is Zig's nightly build, and it refreshes itself. The gate logs name two
+versions a day apart: `0.18.0-dev.1345` on 2026-12-01 and `0.18.0-dev.1374` on 2026-12-02, refreshed at 17:11. A
+development build of a language before 1.0 changes what compiles. With it, assignment 25's reference solution could
+not be built and linked. Nobody had chosen that version, and no record said which zig the tasks were written for.
+
+**The numbers.** Measured on 2026-12-02 with the gate's own grader on `master` (a12b4743): with zig **0.17.1** and with
+zig **0.16.0**, all six tasks reject their starting state and accept their reference solution. With
+**0.18.0-dev.1374**, the grader cannot build 25's solution and grades none of the six. Four red gates, from 02:51 to 12:23, held the batch back for nine and a half
+hours. The skip cost more and showed less: from 2026-12-01 18:34 on, six graded tasks were checked by no
+gate, and the only trace was one line beginning `ok - skipped`.
+
+**Why it was not seen sooner.**
+- **The task pages named the tool, not the version.** "Prerequisite: Zig (`zig`). The grader fails loudly, naming the
+  tool, so a missing toolchain never looks like a wrong answer." That is true of a missing zig. A wrong zig looks
+  exactly like a wrong answer.
+- **A green gate looked like the end of it.** A skip prints `ok`. Nothing counted how many graded tasks a gate
+  actually graded.
+- **The same trap had been met before.** On another machine, on 2026-10-03, the snap refreshed itself under a running
+  drive (0.16.0 to 0.17.0). The rule learned there, address a toolchain by its path and check its content, never by
+  the name `zig` on the PATH, stayed on that machine.
+
+**What was done.**
+- The six task pages and the track page `ZIG_INTEROP.md` now say which zig they were tested with (0.17.1 and 0.16.0,
+  on 2026-12-02), that a 0.18.0 development build did not work, and to check `zig version` first. The operator asked
+  for this: "so self-learners do not fall into a wrong version trap".
+- The gate's zig is to be pinned by path to a released version, and the six tasks graded again.
+
+**How to prevent it, and do better.**
+1. **Pin every toolchain a gate uses, by path, to a version someone chose.** Never the first `zig`, `node` or `python`
+   on the PATH, and never a channel that updates itself. Record the version in the gate's log.
+2. **Write the tested version into every page that needs a toolchain,** with the date and the platform. A reader who
+   has a different version then knows where to look first.
+3. **Treat a skip as a loss of coverage, not a pass.** A gate that skips graded work should say how many it skipped,
+   and a skip that was not there before should be a finding.
+4. **When someone else's question waits on you, read where they write it.** A question in a log that nobody reads is
+   not asked. When you have to cut your attention, keep reading the questions.
+
+**For your own work.** Any build that says `latest`, `edge`, `nightly`, `^1.2` or no version at all has handed one of
+its inputs to someone else's schedule. The day it breaks, your change will look guilty, because it is the only thing
+you know changed. Pin the inputs you depend on, write down which ones you tested with, and when a failure does not
+move with your changes, look at what changed without you.
+
+**The lesson.** *A tool you did not pin is part of every change, and you did not write it.* The fix that makes a gate
+green can also make it blind: count what it skipped.
+
+## 133. A clean result that was empty (2026-12-03)
+
+**The setting.** About 1,300 lines in the smoke tier's drivers pipe a producer into a reader that may close early
+(`head -n 1`, `sed q`, `grep -q`). If a driver runs with SIGPIPE ignored, as a systemd unit runs it by default, such a
+producer gets an error instead of dying quietly. To learn how many of those lines matter, threadwork ran the whole tier
+"under a parent that ignores SIGPIPE" and compared it with a normal run.
+
+**The symptom.** The tier passed unchanged, twice, with no broken-pipe line in 602 kept driver logs.
+
+**The dead ends.** None was taken, and that is the story: the result was reported as it stood, to the operator,
+before anyone doubted it.
+
+**What gave it away.** It was cleaner than what was already known. One real case existed: the supervisor's nightly had
+shown `o2_unit_stage` printing `printf: printf: I/O error` under a systemd unit. Zero contradicted it.
+
+**The root cause.** The command was `( trap '' PIPE; nice -n 19 sh run.sh )`. That machine's `nice` is uutils coreutils
+0.10.0, and it resets SIGPIPE to its default before it starts its command; GNU's `nice` does not. The courtesy wrapper
+removed the condition under test, for every driver. The supervisor's host met the same tool the same week: its system
+update of 2026-11-29 had replaced GNU's `nice` with uutils', under a nightly job that did not change.
+
+**How it was shown.** A planted driver with the known failing form printed its error in a plain shell and nothing
+through the measuring command. `grep SigIgn /proc/self/status` in a child, one link of the chain at a time, named the
+link.
+
+**The numbers.** Measured again with `nice` outside the ignoring shell: 601 of 602 drivers pass either way (the one
+failure is the measurement's own), no driver's count of passed and failed checks differs, and two drivers print a
+broken-pipe line and pass (`accessible`, `acp_line_cap`).
+
+**How to prevent it.**
+1. **Check a measurement's condition from inside the thing measured,** through the exact command, before the long run.
+2. **A wrapper added for convenience is part of the experiment.** `nice`, `nohup`, `stdbuf` and `timeout` may each
+   change what the child inherits.
+3. **Record the tools' versions, not only their names.** The same name is two programs on two machines.
+
+**The lesson.** *A result that is cleaner than what you already know is a question, not an answer.* Told in full,
+with the commands, in `docs/SIGPIPE_TUTORIAL.md`; the text is threadwork's (threadwork/0187).
+
+## 134. The feature named after the project (2026-12-03)
+
+**The setting.** jichi is named for self-government (自治, *jichi*). Its learning loop is the part meant to make the
+name true: `jichi learn analyze` finds what keeps going wrong, the `/learn` mentor drafts lessons, and `jichi learn
+apply` writes them into `.jichi/memory.md`, which every later session reads. The loop has been built and hardened over
+many milestones (from M70 to M848 and later), and [LEARNING.md](LEARNING.md) describes it in depth.
+
+**The symptom.** The operator ran `/learn` in one of their projects and said it "does not give useful feedback when
+called for a self-learner". The answer had been a draft of notes for the agent, saved to a file. Nothing had told them
+it was for the agent, that a model had written it, or that nothing would change until they reviewed it and ran
+another command.
+
+**The dead ends.** Three, all the supervisor's, on the same afternoon.
+- **A wrong reading of the request.** The supervisor took "feedback for a self-learner" as a request for a new
+  command that reviews a person's session, designed it, and put its name to the operator as a decision. The operator
+  had asked for nothing of the kind: "I did not ask for a command for a self-learner."
+- **"Documented nowhere."** The supervisor told the operator that a table of the learn commands "exists nowhere in the
+  docs". LEARNING.md has one ("Surfaces at a glance"). It had read `/help` and the guide, and not the page they fail
+  to point to.
+- **"Only the model is told."** The supervisor said the memory-budget warning reaches the model and, for people, one
+  stderr line. The code has five places: the system prompt, the `remember` tool's result, the load-time stderr line,
+  `doctor`, and `learn analyze`. It had read two of them.
+
+**The root cause.** Not a bug: a seam. The loop is complete, correct and tested, and almost nobody runs it. It is off
+by default (`learnOnStop`, `src/config/jc_config.c:1567`). Even when on, it only drafts. Its two short descriptions,
+the ones a newcomer sees, say what it does mechanically and not who learns. The model it uses is a commented-out line.
+And its one hard limit, the 8 KB of memory that reaches the prompt (`include/jc_memory.h:26`), has no recorded source
+and keeps the newest notes, so a file ordered by importance loses its most important notes first.
+
+**The numbers.** Measured on 2026-12-03:
+- The project's own drive had never run the loop: no `learnOnStop`, no `/learn` in the lead's prompt, no draft.
+- Its `.jichi/memory.md` was 10,211 bytes, so about 2 KB of its oldest notes did not reach the lead's model.
+- The warning was in the lead's `stderr.log` once per run. The harness writes that file and no host script reads it.
+- In the operator's project, `/learn` found 13 redo loops (one file edited 14 times in one session) and wrote a
+  4,020-byte draft. It was not applied.
+- In a fresh, untrusted project, `/learn` spent 54 seconds of a model's time concluding "run `jichi trust`", because
+  its evidence step had been refused.
+
+**Why it was not seen sooner.** Every milestone on the loop fixed a defect someone had hit while using it; nobody
+measured whether it was used. The drives, the project's largest use of jichi, were built around the gate and the
+lead's prompt, and learning was never part of either. And the warnings were all present and all correct; each reached
+a reader who could not act on it (a model in the middle of a task) or a file nobody opened.
+
+**What was done.**
+- An honest page: `docs/analysis/2026-12-03-the-learning-loop.md`. It covers what the loop is, who learns, which
+  model, what can be configured, the cap and who it warns, what the drive does, where it falls short, and seven ways
+  to mend it, each with the alternative it rejects.
+- Card SV:1311 to the drive: `/learn` says what it is and where a person's own learning is, and its refusals say what
+  happened.
+- The operator postponed the person-facing command until its use cases are written down.
+
+**How to prevent it, and do better.**
+1. **Measure whether a feature is used, not only whether it works.** A feature the project's own work never runs is
+   a feature nobody is testing in the way it is meant to be used.
+2. **Put the one-line truth where the newcomer looks.** `/help` and the guide are the page most people read; a
+   thorough page they are not pointed to does not exist for them.
+3. **A warning needs a reader who can act.** Count who receives it, and whether that reader can do the thing it asks.
+4. **Before reporting what the docs or the code lack, read them.** The supervisor's two wrong claims came from reading
+   the surface and not the source.
+5. **Answer the question that was asked.** A remark about feedback was not a request for a feature.
+
+**The lesson.** *A feature can be finished and still not be part of the system.* Ask who runs it, who reads its
+warnings, and what the name of the project promises about it.

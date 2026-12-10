@@ -581,6 +581,43 @@ void jc_app_telem_end(struct jc_app *app, struct cJSON *o)
     jc_eventlog_end((app != NULL) ? app->telemetry : NULL, o);
 }
 
+void jc_app_telem_fence_unreadable(struct jc_app *app, const char *key,
+                                   const char *value, const char *source,
+                                   const char *level)
+{
+    cJSON *o = jc_app_telem_begin(app, "fence_unreadable");
+
+    if (o == NULL) {
+        return;
+    }
+    cJSON_AddStringToObject(o, "key", key != NULL ? key : "");
+    cJSON_AddStringToObject(o, "value", value != NULL ? value : "");
+    cJSON_AddStringToObject(o, "reading", "fenced");
+    cJSON_AddStringToObject(o, "source", source != NULL ? source : "");
+    if (level != NULL && level[0] != '\0') {
+        cJSON_AddStringToObject(o, "level", level);
+    }
+    jc_app_telem_end(app, o);
+}
+
+void jc_app_telem_config_fences(struct jc_app *app, const char *level)
+{
+    if (app == NULL || app->fence_unreadable_told) {
+        return;
+    }
+    app->fence_unreadable_told = 1;
+    if (app->config.path_fence_unreadable[0] != '\0') {
+        jc_app_telem_fence_unreadable(app, "pathFence",
+                                      app->config.path_fence_unreadable,
+                                      "config", level);
+    }
+    if (app->config.self_review_unreadable[0] != '\0') {
+        jc_app_telem_fence_unreadable(app, "selfReview",
+                                      app->config.self_review_unreadable,
+                                      "config", level);
+    }
+}
+
 void jc_app_note_failed_session_save(struct jc_app *app,
                                      const struct jc_session *s, jc_status st)
 {

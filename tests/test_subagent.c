@@ -513,6 +513,52 @@ static void test_registry_register_vs_replace(void)
     jc_tool_registry_free(&reg);
 }
 
+/* M1292 (ireko course 4c list, L2; batch H6-ireko-5): the byte tooth for the
+ * unused `#include "jc_jsonrepair.h"` at src/chat/jc_agent.c:19. The agent
+ * loop never used the header's only exported symbol (jc_jsonrepair) -- the
+ * M532 repair wiring landed in src/tools/jc_tool.c, which includes the header
+ * and calls the symbol; jc_agent.c got the include but never the call. Same
+ * mechanism as test_m1285_citation_tooth: fopen/fread each file into a static
+ * 512 KB buffer (jc_agent.c is ~409 KB, jc_tool.c ~82 KB), NUL-terminated,
+ * strstr.
+ *
+ * RED pre-fix: cell A (the include is gone from jc_agent.c). GREEN pre- and
+ * post-fix: cell B -- the repair's real home in jc_tool.c still includes the
+ * header and calls the symbol, so the tooth cannot go green by the repair
+ * being deleted from the codebase. No behaviour test owed: an include line
+ * cannot change a rendered byte, and the compile (WERROR, the C89
+ * implicit-declaration rule) is the negative proof of the removal. */
+static void test_m1292_unused_include_tooth(void)
+{
+    static char self[512 * 1024];
+    static char tool[512 * 1024];
+    FILE *f = fopen("src/chat/jc_agent.c", "rb");
+    FILE *g = fopen("src/tools/jc_tool.c", "rb");
+    size_t got;
+    if (f != NULL) {
+        got = fread(self, 1, sizeof(self) - 1, f);
+        fclose(f);
+        self[got] = '\0';
+    } else {
+        self[0] = '\0';
+    }
+    if (g != NULL) {
+        got = fread(tool, 1, sizeof(tool) - 1, g);
+        fclose(g);
+        tool[got] = '\0';
+    } else {
+        tool[0] = '\0';
+    }
+    /* Cell A (RED pre-fix): the include is gone from jc_agent.c. */
+    JC_CHECK(strstr(self, "jc_jsonrepair.h") == NULL);
+    /* Cell B (control, GREEN pre- and post-fix): the repair's real home in
+     * jc_tool.c still includes the header and calls the symbol -- it pins
+     * the symbol's user, so the tooth cannot go green by pointing at
+     * nothing. */
+    JC_CHECK(strstr(tool, "#include \"jc_jsonrepair.h\"") != NULL);
+    JC_CHECK(strstr(tool, "jc_jsonrepair(") != NULL);
+}
+
 void test_subagent(void)
 {
     test_resolve_model();
@@ -525,4 +571,5 @@ void test_subagent(void)
     test_subagent_answer_capped();
     test_main_agent_only_advertising();
     test_registry_register_vs_replace();
+    test_m1292_unused_include_tooth();
 }

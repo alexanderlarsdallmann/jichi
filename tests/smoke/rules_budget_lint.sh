@@ -48,12 +48,12 @@ fi
 # The header jichi prepends per file, plus any global or per-task file, also
 # counts against the cap -- so a root file at 99% of it is already broken for
 # anyone with a ~/.config/jichi/AGENTS.md. 80% is the line.
-size=$(wc -c < "$SMOKE_ROOT/CLAUDE.md" | tr -d ' ')
+size=$(wc -c < "$SMOKE_ROOT/AGENTS.md" | tr -d ' ')
 lim=$((cap * 80 / 100))
 if [ "$size" -le "$lim" ]; then
-    t_ok "CLAUDE.md is $size bytes, within 80% of the cap ($lim)"
+    t_ok "AGENTS.md is $size bytes, within 80% of the cap ($lim)"
 else
-    t_fail "CLAUDE.md is $size bytes against a ${cap}-byte cap (80% = $lim): the tail
+    t_fail "AGENTS.md is $size bytes against a ${cap}-byte cap (80% = $lim): the tail
  will be dropped silently, and which rules survive becomes a function of line
  number. Move reference to docs/ (see docs/proposals/2026-08-rules-file-split.md)"
 fi

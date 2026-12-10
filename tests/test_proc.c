@@ -786,4 +786,40 @@ void test_proc(void)
         JC_CHECK(strstr(out.data ? out.data : "", "truncated") != NULL);
         jc_sb_free(&out);
     }
+
+    /* The LENGTH says whether a capture was cut: shorter than the cap means
+     * whole, the cap or more means cut. The host pushes' key scans rely on
+     * exactly this (jc_hp_capture_cut, src/harness/jc_harness_push.c): a
+     * file version, a commit or a directory whose read reached the cap is
+     * refused, because a scan that read a part cannot say "no secret". The
+     * note's text cannot answer it, since a file may end with the same
+     * bytes. Three sizes around a cap of 4096: one byte under is whole and
+     * carries no note; at the cap and one byte over, the length is the cap
+     * or more. (At exactly the cap nothing is lost and the capture is marked
+     * all the same: an error to the safe side, and pinned here so that a
+     * change of it is seen.) */
+    {
+        static const char *const progs[3] = {
+            "printf '%4095s' x", "printf '%4096s' x", "printf '%4097s' x"
+        };
+        int k;
+        for (k = 0; k < 3; k++) {
+            char prog[32];
+            char *argv[4];
+            struct jc_sb out;
+            int code;
+            jc_snprintf(prog, sizeof prog, "%s", progs[k]);
+            argv[0] = sh; argv[1] = dashc; argv[2] = prog; argv[3] = NULL;
+            jc_sb_init(&out);
+            code = jc_proc_capture(argv, NULL, NULL, &out, 4096, 10, NULL);
+            JC_CHECK(code == 0);
+            if (k == 0) {
+                JC_CHECK(out.len == 4095);
+                JC_CHECK(out.data != NULL && out.data[4094] == 'x');
+            } else {
+                JC_CHECK(out.len >= 4096);
+            }
+            jc_sb_free(&out);
+        }
+    }
 }

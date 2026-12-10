@@ -26,6 +26,8 @@ static void usage(const char *argv0)
     printf("Convert a Continue (config.yaml/config.json), opencode\n");
     printf("(opencode.json/.jsonc), or Claude Code (a project/global config\n");
     printf("tree: .claude/ + CLAUDE.md) config into a jichi config.\n\n");
+    printf("DEPRECATED: jichi-convert is deprecated and will be removed in a later release,\n");
+    printf("with `jichi setup --import`. Set jichi up with `jichi setup`.\n\n");
     printf("Arguments:\n");
     printf("  input          Path to the source config file, a directory for a\n");
     printf("                 Claude Code tree, or '-' for stdin. If omitted,\n");
@@ -210,6 +212,13 @@ int main(int argc, char **argv)
             input = a;
         }
     }
+
+    /* The operator's decision of 2026-11-28 (docs/DEFERRED.md, def-424): the
+     * conversion goes. One release says so; the next removes it. On stderr:
+     * stdout is the configuration a script may be reading. */
+    fprintf(stderr, "note: " "jichi-convert is deprecated and will be removed in a later release. "
+                    "Set jichi up with `jichi setup`; docs/CONFIG_TUTORIAL.md shows "
+                    "each key.\n");
 
     arena = jc_arena_new(0);
     if (arena == NULL) {

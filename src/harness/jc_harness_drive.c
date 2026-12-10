@@ -55,6 +55,7 @@
 #include "jc_fcntl.h"    /* JC_O_BINARY (portability_lint 38) */
 
 #include "jc_platform.h"   /* jc_status, jc_mkdir_p, jc_read_file, ... */
+#include "jc_path.h"       /* jc_self_exe: the harness's own path */
 #include "jc_mem.h"        /* struct jc_arena */
 #include "jc_str.h"        /* struct jc_sb */
 #include "jc_vec.h"        /* struct jc_vec (the git child's env slot) */
@@ -63,6 +64,7 @@
 #include "jc_json.h"       /* the drive's tick + git identity re-read */
 #include "jc_spawn.h"      /* jc_spawn, jc_spawn_req, JC_SPAWN_DEVNULL */
 #include "cJSON.h"
+#include "jc_childexit.h"
 #include "jc_harness_config.h"
 #include "jc_harness_mirror.h"  /* save_team's fetch (in-process) */
 #include "jc_harness_push.h"    /* save_team's push (in-process) */
@@ -290,7 +292,7 @@ fetch_logged_to_harness_log(const char *config_path, const char *mirror,
         int frc;
         close(pd[0]);
         if (dup2(pd[1], 1) < 0) {
-            _exit(1);
+            JC_CHILD_EXIT(1);
         }
         close(pd[1]);
         dn = open("/dev/null", O_WRONLY);
@@ -303,10 +305,10 @@ fetch_logged_to_harness_log(const char *config_path, const char *mirror,
         }
         ra = jc_arena_new(0);
         if (ra == NULL) {
-            _exit(1);
+            JC_CHILD_EXIT(1);
         }
         frc = jc_harness_mirror_fetch_run(config_path, mirror, ra);
-        _exit(frc);
+        JC_CHILD_EXIT(frc);
     }
     /* PARENT: close the write end BEFORE the drain loop (a leaked write end
      * makes the read-to-EOF block forever -- the classic fork+pipe
@@ -1143,9 +1145,14 @@ snapshot(const char *dir, const char *config_path, const char *log_path,
                 (void)unlink(dp);   /* the XOR: remove the plain twin */
             } else {
                 /* M1165 (SV:1802 P5, lesson 9): a dropped record logs a line
-                 * naming the file and the child's rc. The plain twin (dp) is
-                 * NOT removed on failure (the caller's XOR keeps it) -- this
-                 * is the witness that the compression itself failed. */
+                 * naming the file and the child's rc; that line is the witness
+                 * that compression failed. This over-threshold path never writes
+                 * a plain twin (dp is made only by the under-threshold
+                 * copy_file_p, below), so on a fresh snapshot the file is ABSENT
+                 * and the .gz is unlinked by gzip_file_p on failure -- M1273
+                 * cell 16 pins both ABSENT. The "kept twin" framing holds only
+                 * when dp pre-exists from an earlier under-threshold snapshot
+                 * (the partial -> final transition, D6). */
                 char ln[512];
                 if (jc_snprintf(ln, sizeof ln,
                                 "snapshot %s (%s): gzip failed for %s (rc=%d)",
@@ -1659,14 +1666,10 @@ jc_harness_drive(const char *config_path, const char *tenant,
         refuse("out of memory");
         return 1;
     }
-    {
-        ssize_t rl = readlink("/proc/self/exe", self, PATH_CAP - 1);
-        if (rl <= 0 || rl >= PATH_CAP - 1) {
-            refuse("could not resolve the harness's own path (readlink "
-                   "/proc/self/exe failed); the loop cannot start a run");
-            return 1;
-        }
-        self[rl] = '\0';
+    if (jc_self_exe(self, PATH_CAP) != JC_OK) {
+        refuse("could not resolve the harness's own path (jc_self_exe "
+               "failed); the loop cannot start a run");
+        return 1;
     }
     if (jc_snprintf(log_path, sizeof log_path, "%s/harness.log", cfg.dir)
         >= (int)sizeof log_path) {
@@ -1684,7 +1687,7 @@ jc_harness_drive(const char *config_path, const char *tenant,
      * /proc/<loop pid>/exe read that F8(a)'s protection breaks (12.9 step 0).
      * rev is jc_build_rev() (NULL in a tarball -> the literal (none), the
      * print_version idiom); self is the PATH_CAP buffer already resolved above
-     * (do NOT re-resolve /proc/self/exe). ln is PATH_CAP + 256 so a long
+     * (do NOT re-resolve it via jc_self_exe). ln is PATH_CAP + 256 so a long
      * resolved path fits; the drop-guard below silently DROPS the line (never
      * truncates it) if it still cannot fit. */
     {
@@ -1760,7 +1763,7 @@ jc_harness_drive(const char *config_path, const char *tenant,
         }
         t0 = time(NULL);
         /* behaviour 6 (CHANGED 5): the run as a CHILD, this binary via
-         * /proc/self/exe, args `run --config <f> --tenant <t> --run N`, a
+         * jc_self_exe, args `run --config <f> --tenant <t> --run N`, a
          * new process group (so the deadline SIGINT takes the run AND its
          * jichi), devnull stdin, and stdout/stderr on the log (CHANGED 9:
          * the run's report lines are captured into harness.log). The

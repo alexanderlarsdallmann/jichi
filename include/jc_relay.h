@@ -113,6 +113,11 @@ enum relay_action relay_may_continue(const struct relay_state *state,
  * -- B_max is the operator's configured cap, so the controller can only shorten
  * a leg, never lengthen one, and it needs no config key of its own. */
 #define JC_RELAY_BUDGET_MIN      25L   /* a leg never gets fewer than this  */
+/* A server's prompt size as the loop keeps it (F35): NaN and a negative are
+ * 0, and nothing above JC_RELAY_PROMPT_MAX is kept as it is. Pure. */
+#define JC_RELAY_PROMPT_MAX 1000000000L
+long jc_relay_prompt_count(double sum);
+
 #define JC_RELAY_BUDGET_HIGH_PCT 80L   /* end the leg at 80% of the window  */
 #define JC_RELAY_BUDGET_RESERVE  4000L /* tokens held for the handover call */
 

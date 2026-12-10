@@ -13,16 +13,21 @@
 # whole point of this prompt is that it is the only one in the wizard that takes
 # a key, so it is the only one that must not display what is typed.
 #
-# M881: since M709 the wizard asks the chosen provider's endpoint which models it
-# serves -- the drive picks 2, anthropic, so api.anthropic.com -- between the
-# provider menu and the model-id prompt. The drive typed the provider and the id
+# M881: since M709 the wizard asks the endpoint which models it serves, between
+# the protocol menu and the model-id prompt. The drive typed its two answers
 # 400 ms apart without waiting, a race that request had to win; on the Pi 400
 # (2026-10-02) it lost, and the wizard discarded the early keystrokes, as it must
 # (M503). The drive now waits for each prompt. And the whole test runs with its
-# proxy at a closed local port. That listing and doctor's reachability check
-# (api.openai.com, for the config written below) went to the providers from every
-# run; every request jichi makes goes through libcurl, which honours the proxy, so
-# both now fail at once and the test sends nothing off this machine.
+# proxy at a closed local port: every request jichi makes goes through libcurl,
+# which honours the proxy, so the listing and doctor's reachability check fail at
+# once and the test sends nothing off this machine.
+#
+# 2026-11-28 (the operator: "A test driver is not to name a vendor's host."):
+# until then the drive answered 2 at the provider menu, which made the wizard
+# name a vendor's host by itself. It now chooses the OpenAI-compatible protocol
+# and types an address of the documentation range (192.0.2.1, RFC 5737), where
+# nothing listens: not this machine, so the wizard still asks for the key's
+# variable, which is what this driver tests.
 . "$(dirname "$0")/_smoke.sh"
 
 https_proxy=http://127.0.0.1:1; HTTPS_PROXY=$https_proxy; http_proxy=$https_proxy
@@ -58,12 +63,15 @@ delay 500
 expect "How are you working?" 30
 delay 400
 send "\r"
-expect "Model provider:" 30
+expect "Which protocol does your endpoint speak" 30
 delay 400
-send "2\r"
+send "1\r"
+expect "apiBase:" 30
+delay 400
+send "http://192.0.2.1:9/v1\r"
 expect "model id" 30
 delay 400
-send "gpt-4o\r"
+send "kept-model\r"
 delay 500
 expect "name of the env var holding your API key" 30
 delay 400
@@ -194,7 +202,7 @@ esac
 # --- the loop must close: a generated script has to LOAD what setup stored ----
 ws2=$(smoke_tmp)
 (cd "$ws2" && with_deadline 60 "$BIN" --no-lite setup --non-interactive --preset generic \
-    --provider openai --model gpt-4o --key-env JICHI_API_KEY < /dev/null \
+    --provider openai --api-base http://127.0.0.1:9/v1 --model gpt-4o --key-env JICHI_API_KEY < /dev/null \
     > "$tmp/noint.out" 2>&1)
 
 if [ -f "$ws2/run.sh" ] && grep -q '\.jichi\.env' "$ws2/run.sh"; then
@@ -204,7 +212,10 @@ else
 fi
 
 # End to end, with the key NOT exported in this shell: the script must supply it.
-out=$(cd "$ws2" && with_deadline 60 env JICHI="$BIN" ./run.sh doctor < /dev/null 2>&1)
+# G3: the start script starts PLAIN jichi now, and plain jichi obeys $JC_CONFIG,
+# which smoke_home pins. Unset here, so that the project file the wizard wrote
+# is the one read -- as it is for a user who has no JC_CONFIG.
+out=$(cd "$ws2" && unset JC_CONFIG && with_deadline 60 env JICHI="$BIN" ./run.sh doctor < /dev/null 2>&1)
 if printf '%s' "$out" | grep -q "API key present"; then
     t_ok "running through the script, jichi finds the stored key"
 else

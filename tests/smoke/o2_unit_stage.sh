@@ -139,7 +139,7 @@ make -n -B WERROR=1 CC=gcc OPT=-O2 test)"
 # stub agree on. The flag keys checks 2/3/4; the universe (check 1) stays ok
 # (make plans the stage regardless of whether the compiler is present -- a
 # missing compiler is a platform row, not a universe change).
-_cc=$(printf '%s' "$(printf '%s\n' "$_universe" | head -n 1)" | sed 's/ -c .*//' | awk '{print $1}')
+_cc=$(printf '%s' "$(printf '%s\n' "$_universe" | sed -n 1p)" | sed 's/ -c .*//' | awk '{print $1}')
 _cc_present=1
 if [ -n "$_cc" ] && ! command -v "$_cc" >/dev/null 2>&1; then
     _cc_present=0
@@ -158,7 +158,7 @@ fi
 # and exits 127, a silent stub writes nothing, and the two reports differ by
 # shell -- presence is what they agree on. When the compiler is absent the
 # teeth TU is never even compiled.
-_one=$(printf '%s\n' "$_universe" | head -n 1)
+_one=$(printf '%s\n' "$_universe" | sed -n 1p)
 # The flag set = the tokens before ` -c ` (includes the leading compiler). Strip
 # the dependency flags, which with `-o /dev/null` would derive `dev/null.d` in
 # the CWD and die (Permission denied) -- they are not part of the compile class.

@@ -50,7 +50,7 @@ for g in $guides; do
     }' "$g"
 done | while IFS="$(printf '\t')" read -r gf gl tok; do
     case "$tok" in
-        src/*|include/*|tests/*|docs/*|examples/*|man/*|editors/*|Makefile|CLAUDE.md|CONTRIBUTING.md|CHANGELOG.md) ;;
+        src/*|include/*|tests/*|docs/*|examples/*|man/*|editors/*|Makefile|CLAUDE.md|AGENTS.md|CONTRIBUTING.md|CHANGELOG.md) ;;
         *) continue ;;
     esac
     path=${tok%%:*}

@@ -434,6 +434,15 @@ char *jc_control_build_status(const struct jc_control_status *s)
                                             (double)k->compactions);
                     cJSON_AddNumberToObject(tk, "dup24", k->dup24);
                     cJSON_AddNumberToObject(tk, "flag", (double)k->flag);
+                    /* F22: notes_accepted always; notes_read only when it
+                     * is known -- an absent member, never a 0 that would say
+                     * "nothing was read". */
+                    cJSON_AddNumberToObject(tk, "notes_accepted",
+                                            (double)k->notes_accepted);
+                    if (k->notes_read >= 0) {
+                        cJSON_AddNumberToObject(tk, "notes_read",
+                                                (double)k->notes_read);
+                    }
                     /* M1195 (b): in_cmd beside the W2.2 progress group. ALWAYS
                      * emitted, 0 included (the M1045 zero-emitted convention of
                      * injected/queued_injects, not the omit-when-zero of the

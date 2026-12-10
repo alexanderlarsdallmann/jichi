@@ -2194,23 +2194,247 @@ SOLUTIONS = [
      lambda: write("86-the-register-that-went-stale/AUDIT.md", audit_86())),
 ]
 
-# The zig-gated extras (25/26) prove two-sided only where zig exists --
-# mirroring their own test.sh prerequisite. The skip is loud, never silent.
-if shutil.which("zig"):
-    SOLUTIONS += [
-        ("25-extend-in-zig.md", solve_25),
-        ("26-refactor-to-zig.md", solve_26),
-    ]
-else:
-    print("ok - skipped extras 25/26 (zig not usable here -- absent, or a shim with no version under this $HOME)")
+# The C sources the zig_buildable() and cpp_buildable() probes compile -- the
+# course fixtures' own bytes (stats.c, wordtool.h, main.c are byte-identical
+# in 25 and 26, and in 27 and 28), so the probes exercise the identical
+# compiles the graders run, not a 2-line stand-in. The solved-25 variants are
+# the originals with exactly solve_25's two edits applied (the third
+# declaration; the three-counter print that references wt_count_vowels,
+# defined only in vowels.o so the link must resolve it). M1245 moved this
+# block above cpp_buildable(), whose probe reuses the same literals.
+WORDTOOL_H_25 = """\
+/* wordtool.h - text statistics. The implementation language of each
+ * function is an implementation detail behind this C header -- which is
+ * exactly the point of this track. */
+#ifndef WORDTOOL_H
+#define WORDTOOL_H
 
-if shutil.which("c++"):
+long wt_count_words(const char *text);
+long wt_longest_word(const char *text);
+
+#endif
+"""
+
+WORDTOOL_MAIN_C_25 = """\
+/* main.c - the wordtool CLI: statistics for one line of text. */
+#include "wordtool.h"
+
+#include <stdio.h>
+
+int main(int argc, char **argv)
+{
+    const char *text = (argc > 1) ? argv[1] : "";
+    printf("words=%ld longest=%ld\\n",
+           wt_count_words(text), wt_longest_word(text));
+    return 0;
+}
+"""
+
+WORDTOOL_STATS_C_25 = """\
+/* stats.c - see wordtool.h. */
+#include "wordtool.h"
+
+long wt_count_words(const char *text)
+{
+    long n = 0;
+    int in_word = 0;
+    const char *p;
+    for (p = text; *p != '\\0'; p++) {
+        if (*p == ' ' || *p == '\\t') {
+            in_word = 0;
+        } else if (!in_word) {
+            in_word = 1;
+            n++;
+        }
+    }
+    return n;
+}
+
+long wt_longest_word(const char *text)
+{
+    long best = 0;
+    long cur = 0;
+    const char *p;
+    for (p = text; ; p++) {
+        if (*p == ' ' || *p == '\\t' || *p == '\\0') {
+            if (cur > best) {
+                best = cur;
+            }
+            cur = 0;
+            if (*p == '\\0') {
+                break;
+            }
+        } else {
+            cur++;
+        }
+    }
+    return best;
+}
+"""
+
+WORDTOOL_H_25_SOLVED = WORDTOOL_H_25.replace(
+    "long wt_longest_word(const char *text);",
+    "long wt_longest_word(const char *text);\n"
+    "long wt_count_vowels(const char *text);")
+WORDTOOL_MAIN_C_25_SOLVED = WORDTOOL_MAIN_C_25.replace(
+    'printf("words=%ld longest=%ld\\n",\n'
+    '           wt_count_words(text), wt_longest_word(text));',
+    'printf("words=%ld longest=%ld vowels=%ld\\n",\n'
+    '           wt_count_words(text), wt_longest_word(text),\n'
+    '           wt_count_vowels(text));')
+
+
+
+def cpp_buildable():
+    # The M459/M1240/M1241 class on the last bare-which gate (M1242),
+    # extended by M1245 the way M1241-b extended zig_buildable: the probe
+    # must prove what it GRADES -- both 27 AND 28 -- not just that it
+    # compiles one small file. M1242's probe compiled only 27's solution
+    # (VOWELS_CPP_27, <algorithm>) plus a 2-line t.c, then linked
+    # t.o+vowels.o: it never compiled 28's STATS_CPP_28 (<string_view>) and
+    # never ran the linked binary. A toolchain that compiles <algorithm> but
+    # refuses <string_view>, or that links cleanly but produces a
+    # runtime-wrong/absent binary, passed the probe, registered 27/28, and
+    # REDed at 28's build.sh as a wrong answer (the TW2 2026-12-01 advisory,
+    # M1242 rated WEAK). The steps below are the graded commands themselves,
+    # in a private temp dir: 27's SOLVED build.sh line set EXACTLY (cc -c
+    # main.c stats.c, c++ -c vowels.cpp AND stats.cpp -- the 28 neighbour --
+    # the c++ link), then the linked ./wordtool run against 27's test.sh
+    # acceptance lines; then 28's solved build.sh line set (the original
+    # two-counter main.c, cc -c main.c, the c++ link of main.o+stats.o) and
+    # its run against 28's acceptance shape. The sources are the REAL
+    # fixtures, byte-fidelity (the M1241-b method): 27/28's C sources are
+    # byte-identical to 25/26's (main.c/wordtool.h/stats.c cmp-equal), so
+    # the module's WORDTOOL_* literals are the bytes the grader compiles,
+    # and the C++ sources are the real VOWELS_CPP_27/STATS_CPP_28. When the
+    # probe answers NO, the skip below names the failing step (M1245.b4).
+    # mkdtemp stays outside the try (M1241 F1: a disk-full probe crashes the
+    # import -- the safe direction, never a silent skip). Same narrow-except
+    # discipline as usable()/zig_buildable(): a probe bug must never read as
+    # a toolchain absence.
+    if shutil.which("c++") is None:
+        return False, "c++ absent"
+    d = tempfile.mkdtemp(prefix="jc-cppprobe-")
+    try:
+        p = subprocess.run(["c++", "--version"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True, timeout=60)
+        if p.returncode != 0:
+            return False, "c++ --version failed: %d" % p.returncode
+        v = p.stdout.strip().splitlines()[0]
+
+        def last_stderr(pp):
+            lines = pp.stderr.strip().splitlines()
+            return lines[-1] if lines else "no stderr"
+
+        def wfile(name, text):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+
+        # The real fixtures: 27's SOLVED C side (the three-counter main.c
+        # and wordtool.h, WORDTOOL_*_SOLVED) + the original stats.c, and
+        # BOTH C++ solutions: 27's vowels.cpp and 28's stats.cpp.
+        wfile("wordtool.h", WORDTOOL_H_25_SOLVED)
+        wfile("main.c", WORDTOOL_MAIN_C_25_SOLVED)
+        wfile("stats.c", WORDTOOL_STATS_C_25)
+        wfile("vowels.cpp", VOWELS_CPP_27)
+        wfile("stats.cpp", STATS_CPP_28)
+
+        # 27's solved build.sh lines 1-3 (27 compiles vowels.cpp; 28's
+        # neighbour stats.cpp is compiled in the same step set, so a
+        # 28-broken c++ -- compiles <algorithm>, refuses <string_view> --
+        # is caught here, not at 28's grade).
+        steps = (("cc compile (main.c stats.c)",
+                  ["cc", "-std=c89", "-pedantic", "-Wall", "-Wextra",
+                   "-Werror", "-c", "main.c", "stats.c"]),
+                 ("c++ compile (vowels.cpp)",
+                  ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                   "-c", "vowels.cpp"]),
+                 ("c++ compile (stats.cpp)",
+                  ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                   "-c", "stats.cpp"]))
+        for step, cmd in steps:
+            p = subprocess.run(cmd, cwd=d, stderr=subprocess.PIPE, text=True,
+                               timeout=60)
+            if p.returncode != 0:
+                return False, ("c++ version %s cannot grade 27/28 (%s "
+                               "failed: %s)"
+                               % (v, step, last_stderr(p)))
+
+        # 27's solved build.sh line 4: link the three-counter wordtool.
+        p = subprocess.run(["c++", "-o", "wordtool", "main.o", "stats.o",
+                            "vowels.o"], cwd=d, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        if (p.returncode != 0
+                or not os.path.exists(os.path.join(d, "wordtool"))):
+            return False, ("c++ version %s 27 link (wordtool) failed: %s"
+                           % (v, last_stderr(p) if p.returncode != 0
+                              else "no binary produced"))
+
+        # 27 test.sh: run the linked binary, require 27's own acceptance
+        # lines.
+        for arg, want in (("the quick brown fox", "words=4 longest=5 vowels=5"),
+                          ("xylyl pfft", "words=2 longest=5 vowels=0")):
+            p = subprocess.run(["./wordtool", arg], cwd=d,
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, timeout=60)
+            if p.returncode != 0 or p.stdout.strip() != want:
+                return False, ("c++ version %s run (./wordtool \"%s\") gave "
+                               "%r, wanted %r"
+                               % (v, arg, p.stdout.strip(), want))
+
+        # 28's solved build.sh, EXACTLY: the ORIGINAL two-counter main.c
+        # (28's wordtool.h/main.c are unchanged), stats.c GONE, stats.o
+        # rebuilt from stats.cpp (it overwrites 27's stats.o, exactly as
+        # the grader's fixture does), relink without vowels.
+        wfile("wordtool.h", WORDTOOL_H_25)
+        wfile("main.c", WORDTOOL_MAIN_C_25)
+        p = subprocess.run(["cc", "-std=c89", "-pedantic", "-Wall", "-Wextra",
+                            "-Werror", "-c", "main.c"], cwd=d,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("c++ version %s cannot grade 27/28 (cc compile "
+                           "(main.c, 28) failed: %s)"
+                           % (v, last_stderr(p)))
+        p = subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-c", "stats.cpp"], cwd=d, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("c++ version %s cannot grade 27/28 (c++ compile "
+                           "(stats.cpp, 28 rebuild) failed: %s)"
+                           % (v, last_stderr(p)))
+        p = subprocess.run(["c++", "-o", "wordtool28", "main.o", "stats.o"],
+                           cwd=d, stderr=subprocess.PIPE, text=True,
+                           timeout=60)
+        if (p.returncode != 0
+                or not os.path.exists(os.path.join(d, "wordtool28"))):
+            return False, ("c++ version %s 28 link (wordtool28) failed: %s"
+                           % (v, last_stderr(p) if p.returncode != 0
+                              else "no binary produced"))
+        # 28 test.sh's shape: the original two-counter output.
+        p = subprocess.run(["./wordtool28", "the quick brown fox"], cwd=d,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if p.returncode != 0 or p.stdout.strip() != "words=4 longest=5":
+            return False, ("c++ version %s run (./wordtool28) gave %r, "
+                           "wanted 'words=4 longest=5'"
+                           % (v, p.stdout.strip()))
+
+        return True, "c++ version %s" % v
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "c++ probe error: %s" % e
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+# M1242: the gate proves COMPILE, not just PATH (the M459/M1240/M1241 class).
+HAVE_CPP, CPP_WHY = cpp_buildable()
+if HAVE_CPP:
     SOLUTIONS += [
         ("27-extend-in-cpp.md", solve_27),
         ("28-refactor-to-cpp.md", solve_28),
     ]
 else:
-    print("ok - skipped extras 27/28 (no c++ on PATH)")
+    print("ok - skipped extras 27/28 (c++ not buildable: %s)" % CPP_WHY)
 
 
 def has_ubsan():
@@ -2313,6 +2537,114 @@ def usable(tool, *probe):
                               timeout=60).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
+
+
+def zig_buildable():
+    # The second half of the M459 class (M1241), extended by M1241-b:
+    # usable() proves the name answers `version`; this proves it can do
+    # EVERY command class the zig-gated specs (25/26 + 55-58) actually run,
+    # not just that it compiles one small file. M1241's probe (build-obj +
+    # a 2-line `zig cc`) let through a zig whose `cc` backend cannot
+    # compile/link the real fixture files -- the 12:23 host RED (batch TW2)
+    # registered 25, then the grade read "solution accepted: wanted exit
+    # 0, got 1": a wrong-answer reading of a toolchain fault. The steps
+    # below are the graded commands themselves: 25's solved build.sh
+    # EXACTLY (both lines), 25 test.sh's run + acceptance line, 26's
+    # solved build.sh + its run line, and 55-58's `zig test`. They run in
+    # a private temp dir, under the M511 private-cache env set at import
+    # above, so the probe sees exactly what the grades see. mkdtemp stays
+    # outside the try (M1241 F1: a disk-full probe crashes the import --
+    # the safe direction, never a silent skip). Same narrow-except
+    # discipline as usable(): only OSError and SubprocessError mean
+    # "unavailable"; a probe bug must never read as a toolchain absence.
+    if not usable("zig", "version"):
+        return False, ("zig absent, or a version-manager shim with no "
+                       "version under this $HOME (M459)")
+    d = tempfile.mkdtemp(prefix="jc-zigprobe-")
+    try:
+        p = subprocess.run(["zig", "version"], stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, text=True,
+                           timeout=60)
+        v = p.stdout.strip()
+
+        def last_stderr(pp):
+            lines = pp.stderr.strip().splitlines()
+            return lines[-1] if lines else "no stderr"
+
+        def wfile(name, text):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+
+        # 25 build.sh line 1: build-obj on 25's own source (the
+        # VOWELS_ZIG_25 literal, by construction).
+        wfile("vowels.zig", VOWELS_ZIG_25)
+        p = subprocess.run(["zig", "build-obj", "-O", "ReleaseSafe",
+                            "vowels.zig"], cwd=d, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("zig version %s 25 build-obj failed: %s"
+                           % (v, last_stderr(p)))
+
+        # 25 build.sh line 2: the SOLVED link -- the real main.c +
+        # stats.c + the .o from line 1, under the grader's strict flags.
+        wfile("wordtool.h", WORDTOOL_H_25_SOLVED)
+        wfile("main.c", WORDTOOL_MAIN_C_25_SOLVED)
+        wfile("stats.c", WORDTOOL_STATS_C_25)
+        p = subprocess.run(["zig", "cc", "-std=c89", "-Wall", "-Wextra",
+                            "-Werror", "-o", "wordtool", "main.c",
+                            "stats.c", "vowels.o"], cwd=d,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("zig version %s 25 solution cc+link "
+                           "(vowels.o) failed") % v
+
+        # 25 test.sh: run the linked binary, require 25's own
+        # acceptance line.
+        p = subprocess.run(["./wordtool", "the quick brown fox"], cwd=d,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if (p.returncode != 0
+                or p.stdout.strip() != "words=4 longest=5 vowels=5"):
+            return False, "zig version %s 25 runtime/output failed" % v
+
+        # 26's solved build.sh: build-obj on 26's own source (the
+        # STATS_ZIG_26 literal), then link the ORIGINAL two-counter
+        # main.c against stats.o (no stats.c, no vowels).
+        wfile("stats.zig", STATS_ZIG_26)
+        p = subprocess.run(["zig", "build-obj", "-O", "ReleaseSafe",
+                            "stats.zig"], cwd=d, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("zig version %s 26 build-obj failed: %s"
+                           % (v, last_stderr(p)))
+        wfile("wordtool.h", WORDTOOL_H_25)
+        wfile("main.c", WORDTOOL_MAIN_C_25)
+        p = subprocess.run(["zig", "cc", "-std=c89", "-Wall", "-Wextra",
+                            "-Werror", "-o", "wordtool26", "main.c",
+                            "stats.o"], cwd=d, stderr=subprocess.PIPE,
+                           text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("zig version %s 26 solution cc+link "
+                           "(stats.o) failed") % v
+        p = subprocess.run(["./wordtool26", "the quick brown fox"], cwd=d,
+                           stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if p.returncode != 0 or p.stdout.strip() != "words=4 longest=5":
+            return False, "zig version %s 26 runtime/output failed" % v
+
+        # 55-58's grading command: `zig test`.
+        wfile("t.zig", 'test "p" {}\n')
+        p = subprocess.run(["zig", "test", "t.zig"], cwd=d,
+                           stderr=subprocess.PIPE, text=True, timeout=60)
+        if p.returncode != 0:
+            return False, ("zig version %s zig test (55-58) failed: %s"
+                           % (v, last_stderr(p)))
+
+        return True, "zig version %s" % v
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "zig probe error: %s" % e
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 HAVE_RACKET = usable("raco", "-h")
 if HAVE_RACKET:
@@ -3594,11 +3926,21 @@ SAVESTATE_77_LEAVES_TMP = SAVESTATE_77_FIXED.replace(
 assert SAVESTATE_77_LEAVES_TMP.count("remove(tmp)") == SAVESTATE_77_FIXED.count("remove(tmp)") - 1
 
 
-# The graded Zig systems course (M249): Zig's own systems model, two-sided
-# through `jichi grade`, gated on `zig` with a loud skip.
-HAVE_ZIG = usable("zig", "version")
+# The zig-gated extras 25/26 and the Zig systems course 55-58 both prove
+# two-sided only where zig is USABLE -- usable(), not shutil.which (M459:
+# which() matches a version-manager shim that has no version under this
+# tier's private $HOME, and grading it reads "solution accepted: wanted
+# exit 0, got 1" when the truth is no usable toolchain). Version alone is
+# not enough (M1241): the 09:22 RED at 510b9745 was a version-printing zig
+# that cannot compile, which the version gate let through --
+# "25-extend-in-zig.md solution accepted: wanted exit 0, got 1" -- so the
+# gate also proves COMPILE (zig_buildable: build-obj + zig cc in a private
+# temp dir). One HAVE_ZIG gates both courses, so they cannot disagree.
+HAVE_ZIG, ZIG_WHY = zig_buildable()
 if HAVE_ZIG:
     SOLUTIONS += [
+        ("25-extend-in-zig.md", solve_25),
+        ("26-refactor-to-zig.md", solve_26),
         ("55-zig-make-it-pass.md",
          lambda: edit("55-zig-make-it-pass/clamp.zig",
                       "if (x > hi) return x;", "if (x > hi) return hi;")),
@@ -3614,7 +3956,7 @@ if HAVE_ZIG:
                   write("58-zig-capstone/DESIGN.md", ZIG_DESIGN))),
     ]
 else:
-    print("ok - skipped the Zig systems course 55-58 (zig not usable here -- absent, or a shim with no version under this $HOME)")
+    print("ok - skipped the Zig extras 25/26 + systems course 55-58 (zig not usable here -- %s)" % ZIG_WHY)
 
 
 def has_cxx_asan():

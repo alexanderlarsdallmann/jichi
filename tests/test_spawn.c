@@ -62,6 +62,19 @@ static int envp_count(char **envp, const char *needle_prefix)
 #endif
 
 #ifdef JC_FAULT
+/* chdir back on an error path of the test below, with the result CHECKED.
+ * `(void)chdir(...)` is not enough: at -O2 glibc marks chdir
+ * warn_unused_result, and gcc does not take a cast to void for an answer, so
+ * with WERROR=1 this file did not compile under OPT=-O2 FAULT=1 (F48; no gate
+ * builds that combination, it was reached through an inherited make variable).
+ * There is nothing to do when it fails: the caller is already giving up. */
+static void spawn_test_chdir_back(const char *dir)
+{
+    if (chdir(dir) != 0) {
+        return;
+    }
+}
+
 /* M1116 (B-09): the posix_spawn backend's cwd RESTORE must survive the original
  * directory VANISHING mid-call. It does so by holding an open descriptor on the
  * original directory and fchdir()'ing back to it; an open fd keeps the inode
@@ -113,14 +126,14 @@ static void test_spawn_restore_vanish(void)
     }
     if (chdir(orig) != 0) {
         jc_test_rm_rf(orig);
-        (void)chdir(start_cwd);
+        spawn_test_chdir_back(start_cwd);
         return;
     }
     /* Record the original directory's identity by INODE (not path -- the path
      * is exactly what the fault vanishes). */
     if (stat(".", &orig_st) != 0) {
         jc_test_rm_rf(orig);
-        (void)chdir(start_cwd);
+        spawn_test_chdir_back(start_cwd);
         return;
     }
 
@@ -129,7 +142,7 @@ static void test_spawn_restore_vanish(void)
      * We STAY in orig/ -- spawn_posix will chdir into sub itself. */
     if (mkdir("sub", 0700) != 0) {
         jc_test_rm_rf(orig);
-        (void)chdir(start_cwd);
+        spawn_test_chdir_back(start_cwd);
         return;
     }
     JC_CHECK(stat(sub, &now_st) == 0); /* sub really is a different inode */

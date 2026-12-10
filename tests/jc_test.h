@@ -135,6 +135,7 @@ void test_harness(void);
 void test_harness_config(void);   /* M1051 */
 void test_str(void);
 void test_sb_reserve_bounds(void);
+void test_sb_reserve_within(void);   /* REL-0160d */
 void test_suggest(void);
 void test_vec(void);
 void test_json(void);

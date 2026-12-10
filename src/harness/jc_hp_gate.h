@@ -11,7 +11,7 @@
  * The five stage children (ledger / sweep / verdict / redfirst / ci) are the
  * ALREADY-MERGED stage bodies, re-run as their own dispatch forms through a
  * `sh -c` self-exec (D1, the reference's `sh <stage>.sh ... > <record> 2>&1`
- * shape; <self> = readlink /proc/self/exe, the jc_hp_watchunits.c:94 idiom)
+ * shape; <self> = jc_self_exe, the jc_hp_watchunits.c:94 idiom)
  * -- NOT in-process, so their flag-else-config defaults, their usage
  * refusals and their records all stay exactly as the driver pins them alone.
  *
@@ -62,9 +62,10 @@ extern "C" {
  *
  * The `*_run` / `*_dir` / `gate_home` / `state` flags are the forwarded /
  * resolved shimmable surfaces (NULL = absent: the stage child then uses its
- * OWN flag-else-config default, D2). `land_run` / `repin_run` are read
- * (flag else config host.landRun / host.repinRun) but this wave refuses
- * them as named (Task C's arms are not built).
+ * OWN flag-else-config default, D2). `land_run` / `repin_run` / `review_run`
+ * are read (flag else config host.landRun / host.repinRun / host.reviewRun)
+ * but this wave refuses land/repin as named (Task C's arms are not built);
+ * review_run is forwarded to the orchestrator's g1 step (wave 3).
  *
  * Exit classes (M1159 D4, the driver's G-cells):
  *   2  a usage refusal (no ledger address, a positional-count problem --
@@ -105,6 +106,7 @@ int jc_hp_gate_full_run(const char *config_path, const char *sha8,
                         const char *ci_run, const char *ci_log_dir,
                         const char *ci_smoke_keep_going,
                         const char *land_run, const char *repin_run,
+                        const char *review_run,
                         struct jc_arena *a);
 
 /* The gate's land/repin step capture, exported (M1202 D3, the approve verb):

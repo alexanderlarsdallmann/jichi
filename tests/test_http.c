@@ -61,6 +61,16 @@ void test_http(void)
     /* An abort wins over everything else. */
     JC_CHECK(jc_http_classify(0, 1, 0, 0) == JC_ERR_ABORTED);
 
+    /* jc_http_available (the review of 2026-11-24, F32): this build's answer to
+     * "is there a transport at all", which the agent loop asks before it
+     * retries a failed model call. The unit suite runs in both builds (make
+     * ci has two stages without libcurl), so both arms are checked there. */
+#ifdef JC_HAVE_CURL
+    JC_CHECK(jc_http_available() == 1);
+#else
+    JC_CHECK(jc_http_available() == 0);
+#endif
+
     /* jc_http_conn_reusable (M326v, M1062): keep the pooled connection unless a
      * transfer failed AFTER one was established -- whether it was a fresh dial
      * (connected) or a reused keep-alive handle (reused; libcurl leaves
@@ -192,6 +202,12 @@ void test_http(void)
         unsigned char nat64_loop[16];   /* 64:ff9b::7f00:1      (NAT64, 127.0.0.1) */
         unsigned char nat64_priv[16];   /* 64:ff9b::a00:1       (NAT64, 10.0.0.1)  */
         unsigned char nat64_localuse[16]; /* 64:ff9b:1::7f00:1  (NAT64 local-use)  */
+        unsigned char nat64_neg[16];    /* 64:ff9b::808:808     (NAT64, 8.8.8.8, N3 negative) */
+        unsigned char nat64_shifted[16];/* 64ff:9b00::7f00:1    (non-existent prefix, N4 negative) */
+        unsigned char nat64_inbetween[16]; /* 64:ff9b:2::7f00:1 (in-between: not the /96, not the
+                                              1::/48; the /24 arm over-refuses it
+                                              fail-closed -- M1249 note, the
+                                              685ea35b review row) */
         unsigned char sixto4_priv[16];  /* 2002:0a00:0001::     (6to4, 10.0.0.1)   */
         unsigned char sitelocal[16];    /* fec0::1              (site-local)       */
         unsigned char multicast[16];    /* ff02::1              (multicast)        */
@@ -206,21 +222,34 @@ void test_http(void)
         unsigned char teredo_edge_low[16];  /* 2001:0:0:0::1 (the /32's low edge)         */
         unsigned char teredo_edge_high[16]; /* 2001:0:ffff:...:ffff (the /32's high edge) */
         int k;
-        unsigned char *arr[15];
+        unsigned char *arr[18];
         arr[0]=nat64_loop;   arr[1]=nat64_priv;   arr[2]=nat64_localuse;
-        arr[3]=sixto4_priv;  arr[4]=sitelocal;    arr[5]=multicast;
-        arr[6]=v4compat_priv;arr[7]=teredo_loop;  arr[8]=teredo_pub;
-        arr[9]=teredo_neg_dns;  arr[10]=teredo_neg_outside_a;
-        arr[11]=teredo_neg_outside_b; arr[12]=teredo_neg_doc;
-        arr[13]=teredo_edge_low; arr[14]=teredo_edge_high;
-        for (k = 0; k < 15; k++) { int i; for (i = 0; i < 16; i++) arr[k][i] = 0; }
-        nat64_loop[0]=0x64; nat64_loop[1]=0xff; nat64_loop[2]=0x9b; nat64_loop[3]=0x00;
+        arr[3]=nat64_neg;    arr[4]=nat64_shifted;
+        arr[5]=nat64_inbetween; arr[6]=sixto4_priv; arr[7]=sitelocal;
+        arr[8]=multicast;    arr[9]=v4compat_priv; arr[10]=teredo_loop;
+        arr[11]=teredo_pub;  arr[12]=teredo_neg_dns;  arr[13]=teredo_neg_outside_a;
+        arr[14]=teredo_neg_outside_b; arr[15]=teredo_neg_doc;
+        arr[16]=teredo_edge_low; arr[17]=teredo_edge_high;
+        for (k = 0; k < 18; k++) { int i; for (i = 0; i < 16; i++) arr[k][i] = 0; }
+        /* M1249 (card 187): the NAT64 rows are encoded from inet_pton ground
+         * truth (LOG run 0162) -- b[0] is 0x00 and the 64 ff 9b prefix sits in
+         * bytes 1-3, where the classifier's fixed arm reads it.  The earlier
+         * bytes put 64 ff 9b at 0-2, which is 64ff:9b00:: -- a non-existent
+         * prefix -- so the tests and the shifted guard agreed in lockstep. */
+        nat64_loop[1]=0x64; nat64_loop[2]=0xff; nat64_loop[3]=0x9b;
         nat64_loop[12]=127; nat64_loop[15]=1;               /* embedded 127.0.0.1 */
-        nat64_priv[0]=0x64; nat64_priv[1]=0xff; nat64_priv[2]=0x9b; nat64_priv[3]=0x00;
+        nat64_priv[1]=0x64; nat64_priv[2]=0xff; nat64_priv[3]=0x9b;
         nat64_priv[12]=10; nat64_priv[15]=1;                /* embedded 10.0.0.1  */
-        nat64_localuse[0]=0x64; nat64_localuse[1]=0xff; nat64_localuse[2]=0x9b;
-        nat64_localuse[3]=0x01; nat64_localuse[4]=0x00;
+        nat64_localuse[1]=0x64; nat64_localuse[2]=0xff; nat64_localuse[3]=0x9b;
+        nat64_localuse[5]=0x01;
         nat64_localuse[12]=127; nat64_localuse[15]=1;       /* embedded 127.0.0.1 */
+        nat64_neg[1]=0x64; nat64_neg[2]=0xff; nat64_neg[3]=0x9b;
+        nat64_neg[12]=8; nat64_neg[13]=8; nat64_neg[14]=8; nat64_neg[15]=8; /* embedded 8.8.8.8 */
+        nat64_shifted[0]=0x64; nat64_shifted[1]=0xff; nat64_shifted[2]=0x9b;
+        nat64_shifted[12]=127; nat64_shifted[15]=1;         /* 64ff:9b00::7f00:1, embedded 127.0.0.1 */
+        nat64_inbetween[1]=0x64; nat64_inbetween[2]=0xff; nat64_inbetween[3]=0x9b;
+        nat64_inbetween[5]=0x02;
+        nat64_inbetween[12]=127; nat64_inbetween[15]=1;     /* 64:ff9b:2::7f00:1, embedded 127.0.0.1 */
         sixto4_priv[0]=0x20; sixto4_priv[1]=0x02;
         sixto4_priv[2]=10; sixto4_priv[5]=1;                /* embedded 10.0.0.1  */
         sitelocal[0]=0xfe; sitelocal[1]=0xc0; sitelocal[15]=1; /* fec0::1         */
@@ -277,6 +306,21 @@ void test_http(void)
         JC_CHECK(jc_net_ipv6_blocked(nat64_loop) == 1);
         JC_CHECK(jc_net_ipv6_blocked(nat64_priv) == 1);
         JC_CHECK(jc_net_ipv6_blocked(nat64_localuse) == 1);
+        /* M1249 N3 (the note): a NAT64 address with a PUBLIC embedded v4 is
+         * allowed -- the classifier refuses by the embedded address, as for
+         * 6to4/v4-mapped.  Pins that the fixed arm does not over-refuse the
+         * whole prefix (the Teredo /16-class over-refusal). */
+        JC_CHECK(jc_net_ipv6_blocked(nat64_neg) == 0);      /* 64:ff9b::808:808, 8.8.8.8 */
+        /* M1249 N4 (the note): the non-existent 64ff:9b00::/48 prefix is NOT
+         * a NAT64 trigger -- negative control for the exact byte shift the
+         * fix removes; if the shifted guard ever comes back this row goes red. */
+        JC_CHECK(jc_net_ipv6_blocked(nat64_shifted) == 0);  /* 64ff:9b00::7f00:1 */
+        /* M1249 'The in-between neighbour' (the note): the /24 arm reaches past
+         * the two named RFC ranges (the /96 and the 1::/48), so 64:ff9b:2::
+         * (neither) is over-refused fail-closed on a private embedded v4 --
+         * pinned here so a narrowing to the two RFC ranges goes red on this
+         * row (the red-first teeth of the KEEP-the-/24 decision). */
+        JC_CHECK(jc_net_ipv6_blocked(nat64_inbetween) == 1); /* 64:ff9b:2::7f00:1 */
         JC_CHECK(jc_net_ipv6_blocked(sixto4_priv) == 1);
         JC_CHECK(jc_net_ipv6_blocked(sitelocal) == 1);
         JC_CHECK(jc_net_ipv6_blocked(multicast) == 1);

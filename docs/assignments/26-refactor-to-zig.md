@@ -13,6 +13,12 @@ hints:
 ---
 
 > **Prerequisite: Zig (`zig`).** Install it from ziglang.org. The grader fails loudly, naming the tool, so a missing toolchain never looks like a wrong answer.
+>
+> **Tested with:** zig 0.17.1 and zig 0.16.0, on Linux x86-64, on 2026-12-02: with both, the grader rejects the
+> starting state and accepts the reference solution. A zig 0.18.0 development build (0.18.0-dev.1374) could not build
+> assignment 25's reference solution, so the Zig tasks were not graded with it. Use a released version, not a nightly
+> or a snap `edge` channel, and check yours with `zig version` before you start. If yours is newer and the task
+> fails in a way that looks like the language changed, it may have: say which version you used when you ask for help.
 
 Step three of the migration arc: **replace** a C module with a Zig one
 behind the *unchanged* C header. In

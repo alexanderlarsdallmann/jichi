@@ -1,0 +1,21 @@
+Word lists for the in-tree fuzzer (tests/fuzz/jc_fuzz_main.c), one file per target,
+named after the target. A mutation may insert one of these words into its input.
+
+Format: one word per line. A line that starts with '#' is a comment, and an empty line
+is skipped. In a word, \n \r \t \\ \# and \xHH stand for the byte they name (not \x00);
+write a space at the end or the start of a word as \x20, because editors strip it. A
+line with any other escape stops the run with exit code 2: a typo must be seen, not
+searched with.
+
+What belongs here: the format's own words, the ones a byte-by-byte mutation would need
+many lucky steps to spell -- "data: ", "\n\n", "<![CDATA[", "\"tool_calls\"".
+
+What must not be here: a word that is itself the trigger of a known defect. Such a list
+makes the fuzzer "find" what its author already knew, in seconds, and proves nothing
+about the fuzzer. It happened once in this tree's history: the first word list for a
+retrospective on a known defect held that defect's own sixteen-letter word.
+
+What they are for: the long run outside the gate. At the gate's 2,000 inputs per target
+they change which inputs run and, measured on one known defect, not what is found
+(0 of 10 random sequences with words, 0 of 10 without; 10 of 10 at 2,000,000 with nine
+ordinary words, 1 of 10 without).

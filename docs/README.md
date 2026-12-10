@@ -46,10 +46,10 @@ order** — each step names what you should see before you move to the next.
 1. [`PLAIN_LANGUAGE.md`](PLAIN_LANGUAGE.md) — **New, or unsure? Start here.** What jichi is, and a whole first session, in plain words.
 2. [`INSTALL.md`](INSTALL.md) — What you need first: system requirements and prerequisites — with [`install/`](install/README.md), a step-by-step walkthrough per platform (the Linux families, the BSDs, illumos, Guix, GNU/Hurd, Windows/WSL2, macOS).
 3. [`PREPARE_AND_BUILD.md`](PREPARE_AND_BUILD.md) — The complete build walkthrough, from a bare machine to a built binary. (Already at home with a compiler? [`BUILD.md`](BUILD.md) is the terser build reference.)
-4. [`SETUP_WIZARD.md`](SETUP_WIZARD.md) — `jichi setup`: create your config and store your key.
+4. [`FIRST_SETUP.md`](FIRST_SETUP.md) — Your first setup on one screen: a local server, one command, one check, one answer. Then [`SETUP_WIZARD.md`](SETUP_WIZARD.md) — `jichi setup` in full: create your config and store your key.
 5. [`DOCTOR.md`](DOCTOR.md) — `jichi doctor`: confirm every check passes before you start.
 6. [`TUTORIAL_BEGINNER.md`](TUTORIAL_BEGINNER.md) — Your first real jichi project, step by step.
-7. [`CONFIG_TUTORIAL.md`](CONFIG_TUTORIAL.md) — Once it works, tune the model and agent options.
+7. [`CONFIG_STEP_BY_STEP.md`](CONFIG_STEP_BY_STEP.md) — The global file and the project file, in nine steps you run yourself. Then [`CONFIG_TUTORIAL.md`](CONFIG_TUTORIAL.md) — once it works, tune the model and agent options.
 
 **Keep these open alongside** — they are references, not steps:
 [`VOCABULARY.md`](VOCABULARY.md) (the words this project uses, defined before use),
@@ -156,6 +156,12 @@ Running jichi unattended, and being able to say afterwards what it did.
 - [`DAEMON.md`](DAEMON.md) — Daemon (warm process)
 - [`GATE_INTEGRITY.md`](GATE_INTEGRITY.md) — Gate integrity: protecting the instrument, not just the product
 - [`HARDENING.md`](HARDENING.md) — Hardening & extension (M130–M134)
+- [`AGENT_SECURITY.md`](AGENT_SECURITY.md) — Security when you run agents: one, several, and across machines — what a model's shell reached, measured, and what narrows it (a user of its own, a firewall rule for that user)
+- [`DATA_PLACEMENT.md`](DATA_PLACEMENT.md) — What data to keep where when you work with agents: private, business, development and testing; what a run stores; a section for universities
+- [`SECRETS.md`](SECRETS.md) — The life of a secret: making, keeping, using and replacing a key, what a model's shell sees of it (measured), and the first hour after a leak
+- [`BACKUP_TUTORIAL.md`](BACKUP_TUTORIAL.md) — Tutorial: a backup you have restored — an encrypted backup the keeper fetches, a key that can do one thing, and a restore drill that found three faults
+- [`WHEN_A_RUN_GOES_WRONG.md`](WHEN_A_RUN_GOES_WRONG.md) — When an agent run goes wrong: stop, look, undo, write it down — what undo brought back and what it could not, measured
+- [`READING_A_RUN.md`](READING_A_RUN.md) — Reading a run's record: six runs with a real model and the four places jichi wrote down what happened, as opposed to what the model said
 - [`LIMITS.md`](LIMITS.md) — Limits: every default limit in jichi, where its number came from, and what `0` means for each
 - [`LIMITS_TABLE.md`](LIMITS_TABLE.md) — Limits: the complete census, one entry per limit (507, 2026-11-21)
 - [`LEARNING.md`](LEARNING.md) — Learning loop (mentor)
@@ -166,6 +172,7 @@ Running jichi unattended, and being able to say afterwards what it did.
 - [`SNAPSHOTS.md`](SNAPSHOTS.md) — Git snapshots & undo
 - [`STRESS_TESTING.md`](STRESS_TESTING.md) — Stress-testing an LLM server with jichi fleets
 - [`SUBAGENTS.md`](SUBAGENTS.md) — Subagents (`spawn_subagent`)
+- [`SUPERVISING_A_DRIVE.md`](SUPERVISING_A_DRIVE.md) — Supervising a drive: the rules a supervisor keeps (pushed history, trailers, handovers, watching), each with its incident
 - [`SUPERVISOR_OF_MANY.md`](SUPERVISOR_OF_MANY.md) — One jichi supervising many
 - [`TELEMETRY.md`](TELEMETRY.md) — Telemetry / event logging
 - [`TEST_INTEGRITY.md`](TEST_INTEGRITY.md) — Testing the tests
@@ -188,6 +195,9 @@ Scripts, editors, other machines, other front ends.
 - [`EXPORT.md`](EXPORT.md) — Session export (`export` / `/export`)
 - [`JUPYTERHUB.md`](JUPYTERHUB.md) — jichi under JupyterHub — what was measured, what was not, and how to decide
 - [`REMOTE_SSH.md`](REMOTE_SSH.md) — Driving jichi on a remote server over SSH (headless)
+- [`NETWORK_TOPOLOGIES.md`](NETWORK_TOPOLOGIES.md) — Network topologies for development and testing with agents: eight arrangements, what travels on each connection, and what goes wrong
+- [`TWO_SYSTEMS.md`](TWO_SYSTEMS.md) — Two systems, one repository: mailbox branches, pinned patches, acknowledgements and corrections, with a tutorial that was run and what three days of real use showed
+- [`PRIVATE_NETWORK_TUTORIAL.md`](PRIVATE_NETWORK_TUTORIAL.md) — Tutorial: a private network for your machines — an SSH tunnel, WireGuard, OpenVPN, and a model behind them, every step run and the wire watched
 - [`SCREEN.md`](SCREEN.md) — Working across machines with GNU screen: one program reached from two machines, copy mode that stops it, and a 4.9.1 crash to avoid
 - [`SCRIPTING.md`](SCRIPTING.md) — Scripting & pipes
 - [`TMUX.md`](TMUX.md) — Running jichi under tmux (on remote servers)
@@ -203,6 +213,7 @@ What has actually been compiled and run, and what it costs to build.
 - [`CPP_BUILD.md`](CPP_BUILD.md) — Compiling jichi with a C++ compiler — and what it buys you, honestly
 - [`C_STANDARDS.md`](C_STANDARDS.md) — C89/90 vs modern C — and what portability really costs
 - [`LOW_MEMORY.md`](LOW_MEMORY.md) — Running jichi on low-RAM / embedded systems
+- [`MACHINES.md`](MACHINES.md) — Machines — which computer a figure was measured on, and the reference build times
 - [`MIGRATION.md`](MIGRATION.md) — Migrating from `jlu_continue` to `jichi`
 - [`PLATFORMS.md`](PLATFORMS.md) — Platforms — what has actually been compiled and run (the long per-platform porting histories are in [`platform-notes/`](platform-notes/README.md))
 - [`PLATFORM_RETEST.md`](PLATFORM_RETEST.md) — When a verified platform needs re-running — triggers, coverage debt, and the ladder
@@ -237,6 +248,7 @@ The curriculum, the reading guides, and the craft tutorials.
 - [`ALGORITHMS.md`](ALGORITHMS.md) — Algorithms, read in the program you are using — four of jichi's own (hashing, edit distance, the SSE state machine, BM25), each measured on this tree; an ungraded reading page (M755)
 - [`DEBUGGING.md`](DEBUGGING.md) — Debugging — finding out what is so: the order of work, a worked example with a sanitizer, a debugger, valgrind, a trace and a bisection, what each instrument cannot see, and what to do when the fault is not in the program
 - [`DEBUGGABLE_DESIGN.md`](DEBUGGABLE_DESIGN.md) — Built to be debugged — design that lets a failure be found: stop at the fault, say so, make the mistake impossible; ten things to build in, with what each costs
+- [`FUZZING.md`](FUZZING.md) — Fuzzing — letting the program meet inputs you did not think of: the target, the seeds and the oracle; a worked example with a blind and a coverage-guided fuzzer; properties, corpora and dictionaries; what a green run does not say; and what jichi's own fuzzing taught
 - [`FILE_HANDLING.md`](FILE_HANDLING.md) — Handling files — what jichi does, where it is wrong, and what else there is (M636f)
 - [`DOMAIN_MODELLING_TUTORIAL.md`](DOMAIN_MODELLING_TUTORIAL.md) — Domain modelling — a tutorial
 - [`ORG_MODE.md`](ORG_MODE.md) — Emacs org-mode for a software project
@@ -253,6 +265,7 @@ The curriculum, the reading guides, and the craft tutorials.
 - [`TEACHING_ASSIGNMENTS.md`](TEACHING_ASSIGNMENTS.md) — Teaching with jichi assignments
 - [`TESTING_RUNBOOK.md`](TESTING_RUNBOOK.md) — The ten-step procedure for adding a test, each step naming the failure it prevents
 - [`TESTING_TUTORIAL.md`](TESTING_TUTORIAL.md) — Writing tests, running them, and reading the result — a tutorial
+- [`SIGPIPE_TUTORIAL.md`](SIGPIPE_TUTORIAL.md) — Tutorial: a broken pipe, and a measurement that measured nothing — what an ignored SIGPIPE does to a pipeline, why a shell cannot undo it, and how to check a measurement "under a condition" from inside the thing measured
 - [`UML_TUTORIAL.md`](UML_TUTORIAL.md) — UML as mermaid — which diagram answers which question — a tutorial
 - [`USE_CASE_TUTORIAL.md`](USE_CASE_TUTORIAL.md) — Writing use cases — a tutorial
 

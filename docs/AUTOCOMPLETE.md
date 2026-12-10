@@ -198,7 +198,7 @@ Give a model the role in config:
 ```json
 {
   "models": [
-    { "name": "qwen", "provider": "openai", "model": "...",
+    { "name": "qwen", "provider": "openai", "apiBase": "http://localhost:1234/v1", "model": "...",
       "roles": ["chat", "autocomplete"] }
   ]
 }

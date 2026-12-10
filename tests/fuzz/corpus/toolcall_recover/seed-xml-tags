@@ -1,0 +1,3 @@
+<tool_call>
+{"name": "list_files", "arguments": {}}
+</tool_call>

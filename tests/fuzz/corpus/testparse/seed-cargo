@@ -1,0 +1,4 @@
+test a::b ... ok
+test a::c ... FAILED
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored

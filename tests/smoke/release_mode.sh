@@ -33,7 +33,7 @@
 # means its verdict on the release jichi is meaningful; otherwise the check
 # reports cannot-attribute instead of failing or passing vacuously.
 #
-# Exactly t_plan 6 checks always run (no mid-driver t_skip, whose # SKIP line
+# Exactly t_plan 7 checks always run (no mid-driver t_skip, whose # SKIP line
 # run.sh would still count as ok and break the plan tally); a check that
 # cannot assert says so in its ok and leaves the denominator honest.
 #
@@ -63,7 +63,7 @@ for _c in "${CC:-}" cc gcc clang; do
 done
 [ -n "$_cc" ] || t_skip "no C compiler on PATH (tried \$CC, cc, gcc, clang)"
 
-t_plan 6
+t_plan 7
 
 # --- the throwaway build copy -------------------------------------------------
 # A copy that cannot be made fails every check with the same reason (the plan
@@ -76,8 +76,17 @@ if ! mkdir -p "$s"; then
 elif ! cp -r "$root/src" "$root/include" "$root/Makefile" "$s/" 2>/dev/null; then
     copy_err="cannot copy src/ include/ Makefile into the throwaway build dir"
 fi
+# The tree's own objects, dependency files and coverage files do not belong in
+# the copy: an object make thinks current is REUSED, and it was compiled with
+# the tree's flags, not with RELEASE=1's (check 7 tells the measured case).
+if [ -z "$copy_err" ]; then
+    find "$s" \( -name '*.o' -o -name '*.d' -o -name '*.gcno' -o -name '*.gcda' \) \
+        -exec rm -f {} + 2>/dev/null || copy_err="cannot clear the tree's own objects out of the copy"
+fi
 copy_ok=yes
 [ -z "$copy_err" ] || copy_ok=no
+# What the copy brought along from the tree's own build (check 7 reads it).
+_pre_objs=$(find "$s" -name '*.o' 2>/dev/null | wc -l | tr -d ' ')
 
 # `make info` read from the COPY, not the repo: the knob lives in the
 # Makefile, the copy has the same one, and reading the copy is what the
@@ -211,6 +220,27 @@ presence implies (L-01 reproduced in the tree)"
 the installed-binary shape L-01 measured: a release build without a live \
 _FORTIFY_SOURCE"
     fi
+fi
+
+# --- CHECK 7: the copy brought no object file from the tree's own build -----------
+# The copy is made with `cp -r src include Makefile`, and src/ holds the
+# objects of whatever build the tree was last given. `make RELEASE=1 jichi` in
+# the copy recompiles an object only when make thinks it is out of date. Nearly
+# every source includes a header that the copy's build regenerates, so nearly
+# every object is rebuilt. src/json/cJSON.c includes none: measured on
+# 2026-12-03, the release build in the copy planned 192 compile commands where a
+# copy without objects planned 193, three times of three, and the missing one
+# was cJSON.c. So the "release" jichi this driver judges held the JSON code
+# as the tree had built it: no -O2, no _FORTIFY_SOURCE, no automatic
+# zero-initialisation -- in the one file that calls sprintf and strcpy.
+# Found because a coverage build's cJSON.o did not link (undefined reference
+# to __gcov_exit), which made the reuse visible; with a plain tree it is silent.
+if [ "$copy_ok" = "no" ]; then
+    t_fail "cannot build the throwaway copy: $copy_err"
+elif [ "$_pre_objs" -eq 0 ]; then
+    t_ok "the copy holds no object file of the tree's own build: every object of the judged binary was compiled under RELEASE=1"
+else
+    t_fail "the copy brought $_pre_objs object file(s) from the tree's own build; make reuses any it thinks current (src/json/cJSON.o, measured), so the binary judged above is not wholly a RELEASE=1 build"
 fi
 
 t_done

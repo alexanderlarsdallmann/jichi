@@ -16,7 +16,6 @@
 #include "jc_provider.h"
 #include "jc_tool.h"
 #include "jc_landlock.h"   /* M852: the fence hint */
-#include "jc_jsonrepair.h"
 #include "jc_mcp.h"
 #include "jc_perm.h"
 #include "jc_sysmsg.h"
@@ -128,6 +127,11 @@ static int bridge_chunk(const char *buf, jc_size n, void *user)
 /* True for errors worth retrying: transport failures and 429 / 5xx. */
 static int is_transient(jc_status st, long http_status)
 {
+    /* F32 (TW24): a build without a transport fails every request the same
+     * way. Nothing about it is transient. */
+    if (!jc_http_available()) {
+        return 0;
+    }
     if (st == JC_ERR_HTTP || st == JC_ERR_TIMEOUT) {
         return 1;
     }
@@ -138,7 +142,7 @@ static int is_transient(jc_status st, long http_status)
         return 1;
     }
     /* M1125: a provider error that arrived as an in-stream engine error
-     * (M909) is transient. The reclassification at :377 leaves http_status at
+     * (M914) is transient. The reclassification at :377 leaves http_status at
      * 200, so the arm is scoped to http_status == 200 exactly: the ONLY other
      * path to JC_ERR_PROVIDER is a non-streamed st == JC_OK &&
      * http_status >= 400 reply, whose status is >= 400, never 200, and is
@@ -147,7 +151,7 @@ static int is_transient(jc_status st, long http_status)
      * M1142 (SV:0419) CORRECTION: the M1125 claim that the over-context case is
      * excluded here was FALSE for the in-stream shape -- an in-stream
      * over-context reply (the LM Studio fixture) reclassifies exactly like any
-     * other M909 error, so it hits this arm with http_status == 200 and WAS
+     * other M914 error, so it hits this arm with http_status == 200 and WAS
      * retried. The exclusion is now the ctx_overflow flag at the retry gate:
      * !app->ctx_overflow. (The non-streamed over-context reply is an HTTP 400,
      * and 400 is not one of this function's arms -- 429 and 5xx are, and are
@@ -307,7 +311,7 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
         struct jc_http_request req;
         struct stream_bridge bridge;
         char transport_err[256];
-        char stream_err[512];             /* M909: an error inside the stream */
+        char stream_err[512];             /* M914: an error inside the stream */
         long http_status = 0;
         double t0 = 0.0;
         double latency = 0.0;
@@ -400,7 +404,7 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
             req.fail_class = jc_http_fail_class(0, 0, 1, 0, 0, 0, 0);
         }
 
-        /* M909: the server reported an error INSIDE a stream that began with
+        /* M914: the server reported an error INSIDE a stream that began with
          * HTTP 200 (LM Studio over its loaded context, Anthropic overloaded).
          * The same request unstreamed is an HTTP 4xx/5xx, so it fails here the
          * same way: no answer, no retry, the message logged and kept for the
@@ -428,8 +432,8 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
                 st = JC_ERR_PROVIDER;
             }
         }
-        /* M1042: if a provider error was detected (st != JC_OK after M909 block),
-         * mark the failure class via the classifier. For M909 HTTP-200 status
+        /* M1042: if a provider error was detected (st != JC_OK after M914 block),
+         * mark the failure class via the classifier. For M914 HTTP-200 status
          * that reaches here, the classifier returns "provider-error". */
         if (st != JC_OK && req.fail_class == NULL) {
             req.fail_class = jc_http_fail_class(0, http_status, 0, 0, 1, 0, 0);
@@ -466,7 +470,7 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
                 /* Record the real prompt size (full input) so mid-turn
                  * compaction can calibrate its byte estimate to reality (M76). */
                 app->last_prompt_tokens =
-                    (long)(in_tok + cache_read + cache_write);
+                    jc_relay_prompt_count(in_tok + cache_read + cache_write);
                 /* M494: and the high-water mark. Only updated on a call that
                  * SUCCEEDED, which is what makes it evidence: the server counted
                  * this many input tokens for a request it answered. */
@@ -678,7 +682,7 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
                 if (http_status == 0 && transport_err[0] != '\0') {
                     jc_eventlog_add_text(o, "transport", transport_err, 0);
                 }
-                /* M909: the server's message from an error event in the stream */
+                /* M914: the server's message from an error event in the stream */
                 if (stream_err[0] != '\0') {
                     jc_eventlog_add_text(o, "stream_error", stream_err, 0);
                 }
@@ -883,7 +887,7 @@ static jc_status stream_once(struct jc_app *app, struct jc_history *hist,
                                     transport_err);
                     }
                 } else if (stream_err[0] != '\0') {
-                    /* M909: HTTP 200, then an error event -- say so, not "200" */
+                    /* M914: HTTP 200, then an error event -- say so, not "200" */
                     char redacted[sizeof app->last_model_error];
                     char fmt[64];
                     if (jc_redact_secrets(stream_err, redacted,
@@ -1229,16 +1233,21 @@ static const char *call_out_of_scope_path(struct jc_app *app,
     }
     /* Normalise the arguments exactly as the executor does (M981).
      * Pass the tool's schema so we can unstring nested array/object args.
-     * If normalization fails (e.g. unrepairable JSON, elided placeholder),
-     * the executor would reject this call, so we also reject it as OUT of scope.
-     * Pass NULL for app to suppress telemetry: the fence only checks scope,
-     * the executor is the sole emitter of all args_repair events (so a wrapped
-     * or repaired call under an armed scope does not log the repair twice). The
-     * transforms (unwrap/unstring) are app-independent, so the fence still sees
-     * exactly the tree the executor will act on. */
+     * If normalization fails (unrepairable JSON, a reply cut off at the output
+     * limit, an elided placeholder), the executor will reject this call with
+     * its own message, and the fence steps aside (below).
+     * Pass the app and `quiet`: the fence makes every DECISION the executor
+     * makes, which needs the run's state, and writes nothing; the executor is
+     * the sole emitter of all args_repair events (so a wrapped or repaired
+     * call under an armed scope does not log the repair twice). Until
+     * 2026-12-04 the fence passed NULL for the app to keep it quiet, and with
+     * the app went the two refusals that read it: a cut-off reply whose text
+     * the repair could close, and a replayed placeholder, were judged by
+     * their path and refused as "outside --edit-scope" -- M333's misreport,
+     * through the very call that exists to prevent it. */
     {
         cJSON *fsch = t->schema ? t->schema() : NULL;
-        aj = jc_tool_normalize_args(name, fsch, args_json, NULL, NULL);
+        aj = jc_tool_normalize_args(name, fsch, args_json, app, 1, NULL);
         if (fsch != NULL) {
             cJSON_Delete(fsch);
         }
@@ -2583,6 +2592,7 @@ static jc_status run_agent_loop(struct jc_app *app, struct jc_history *hist,
         jc_size ncalls;
         jc_size k;
         jc_size assistant_index;
+        char call_model[256];   /* P89: the model that answered THIS request */
         const char *finish_answer = NULL; /* M853: a delegate's finish message */
 
         if (app->abort_flag) {
@@ -2763,6 +2773,15 @@ static jc_status run_agent_loop(struct jc_app *app, struct jc_history *hist,
                 cb->on_status(cb->user, "operator steering injected");
             }
         }
+        /* F22: a request is built from `hist` now, so every line folded so far
+         * is in a request the model receives. A line folded at the boundary
+         * AFTER a run's last request is folded and never sent: the two counts
+         * then differ, and the difference is what the parent reports. */
+        app->pool_notes_sent = app->pool_notes_folded;
+        /* F38: the lead's own fold counts in the same pair. Both of its fold
+         * sites are followed by the lead's next request with no tool call in
+         * between, so no other history's request can come between a fold and
+         * this line. */
 
         /* Append the assistant message we will stream into. Its index is
          * stable; we re-fetch by index after the stream (tool-result pushes
@@ -2909,6 +2928,28 @@ static jc_status run_agent_loop(struct jc_app *app, struct jc_history *hist,
          * stream), but be explicit for clarity. */
         assistant = jc_history_get(hist, assistant_index);
         ncalls = jc_msg_tool_call_count(assistant);
+        /* P89: the wire id of the model that produced this reply, copied now.
+         * A tool call of this reply may run after a nested agent run (a
+         * subagent switches the active model and switches back), so the id
+         * is kept here and handed to each call below, not read from the
+         * config when the tool runs. A cut id is an empty one: a trailer is
+         * never written from half a model name. */
+        {
+            /* The same source as the model_call telemetry row: an in-process
+             * child runs on its own provider and does NOT change
+             * config.model; the subagent tool names the child's id in
+             * telem_model_id for the length of the nested run (M922). The
+             * first version of this copy read config.model alone, and a
+             * child's commit carried the lead's id (cell 11 of
+             * git_commit_trailers). */
+            const char *req_id = app->telem_model_id != NULL
+                ? app->telem_model_id : app->config.model.model;
+            if (req_id == NULL ||
+                (size_t)jc_snprintf(call_model, sizeof call_model, "%s",
+                                    req_id) >= sizeof call_model) {
+                call_model[0] = '\0';
+            }
+        }
         /* M147: the nudge below worked -- the retry produced a native call. */
         if (nudged == 1 && ncalls > 0) {
             nudged = 2;
@@ -4739,6 +4780,7 @@ static jc_status run_agent_loop(struct jc_app *app, struct jc_history *hist,
                                      fp_before, sizeof fp_before) == JC_OK);
                     }
                     app->cmd_stopped = 0;   /* M885: this call's own command */
+                    app->tool_call_model = call_model;   /* P89 */
                     jc_tool_execute(app->tools, name_copy, args_copy, &res, app);
                     /* D6 (M975): detection of shell edits to worker-owned paths. */
                     if (app->agent_depth == 0) {
@@ -5864,7 +5906,15 @@ static jc_status run_agent_loop(struct jc_app *app, struct jc_history *hist,
                 /* M298: the elision above may have given back the room that
                  * escalated this turn. This is the only place that can know, so
                  * it is the only place that checks. */
-                route_off_context(app, hist, cb);
+                /* M1239 (card [114] c): a relief re-routes app->provider AFTER
+                 * this round's stream_once, so the post-call guard (M1207)
+                 * cannot see it. Re-sync on the switch, as every other
+                 * route_* site in the loop does (2677/2907/3147/3239/3396/
+                 * 3554/5528): without it the next stream_once takes the
+                 * freed strong-tier provider (the M1038 Q7 class). */
+                if (route_off_context(app, hist, cb)) {
+                    prov = app->provider;
+                }
             }
             /* M358: the injection itself -- one user-role note at the tail
              * (the M347 control-inject shape, so the M31 cached prefix stays
@@ -6341,6 +6391,10 @@ jc_status jc_agent_run_turn(struct jc_app *app, struct jc_history *hist,
 
     /* M21c: count and mark the top-level turn for telemetry correlation. */
     app->turn++;
+    /* def-415: the configuration's unreadable fence values, once per process,
+     * with the first turn's stamp. (Under refuse no turn begins; main writes
+     * the event there.) */
+    jc_app_telem_config_fences(app, "warn");
     {
         cJSON *o = telem(app, "turn_start");
         if (o != NULL) {
@@ -6896,8 +6950,12 @@ jc_status jc_agent_run_turn(struct jc_app *app, struct jc_history *hist,
         }
         o = jc_env_journal_begin(app->env, "end");
         if (o != NULL) {
+            /* F30 (TW24): an interrupted run, and one whose model call
+             * failed or timed out, has no terminal envelope outcome, and its
+             * end event said "running". The end record's own word. */
             cJSON_AddStringToObject(o, "outcome",
-                                    jc_env_outcome_name(app->env->outcome));
+                jc_env_end_outcome_name(app->env->outcome,
+                    jc_run_stop_wire(jc_agent_stop_reason(app, st))));
             /* M1048 (G18): whether the completion verifier RAN and what it
              * said -- the tri-state the outcome cannot carry. `outcome` says
              * how the run ended; it cannot say the difference between "the
@@ -7035,8 +7093,10 @@ jc_status jc_agent_run_turn(struct jc_app *app, struct jc_history *hist,
                 st == JC_OK ? "ok"
                             : (st == JC_ERR_ABORTED ? "aborted" : "error"));
             if (app->env != NULL) {
+                /* the same word as the journal's end event (F30, TW24) */
                 cJSON_AddStringToObject(o, "outcome",
-                    jc_env_outcome_name(app->env->outcome));
+                    jc_env_end_outcome_name(app->env->outcome,
+                        jc_run_stop_wire(jc_agent_stop_reason(app, st))));
                 cJSON_AddBoolToObject(o, "rolled_back", app->env->rolled_back);
                 cJSON_AddNumberToObject(o, "tokens_used",
                                         app->env->tokens_used);
@@ -7361,10 +7421,16 @@ jc_status jc_agent_run_command_subtask(struct jc_app *app,
                         "(%lu bytes) in %s", out_abs,
                         (unsigned long)strlen(answer), target);
             } else {
-                jc_logf(JC_LOG_INFO,
-                        "[command] subtask did not write %s; persisted its "
-                        "answer (%lu bytes) for review", out_abs,
-                        (unsigned long)strlen(answer));
+                /* M1260 (b9): this save was a JC_LOG_INFO line -- below the
+                 * default log floor, so a headless `jichi -p "/learn"` told
+                 * the operator NOTHING about where the draft went. Promote
+                 * just this one save to a visible operator notice (WARN,
+                 * the shape the M423 sibling above already uses) naming the
+                 * file that now holds the answer. */
+                jc_logf(JC_LOG_WARN,
+                        "[command] subtask did not write %s; saved its answer "
+                        "(%lu bytes) to %s for review", out_abs,
+                        (unsigned long)strlen(answer), target);
             }
         }
     }

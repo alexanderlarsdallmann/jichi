@@ -162,8 +162,7 @@ You need these to read the source-reading guides, the tests, or any analysis not
   output format the smoke tier prints. A plan line (`1..8`) says how many checks
   to expect, so a suite that dies early cannot look green.
 - **smoke tier** — the POSIX-sh test suite (`tests/smoke/`) that drives the real
-  binary end to end: 586 drivers, ~3,800 checks, no Python, so it runs on a
-  256 MB box and on four kernels.
+  binary end to end: 620 drivers, ~3,800 checks, no Python, so it runs on a  256 MB box and on four kernels.
 - **two-sided proof** — a new test must be shown **failing** without its fix and
   passing with it. A test that has never been red proves nothing about the bug it
   claims to cover.
@@ -175,6 +174,13 @@ You need these to read the source-reading guides, the tests, or any analysis not
 - **rig** — a script that installs an operating system in a VM or on a board,
   builds jichi there, runs the tiers and reports. **Tier** is a level of the test
   pyramid (unit, smoke, e2e, platform).
+- **bench** — four different things in these pages, so read it from its context:
+  (1) the machine a figure was measured on; older pages say "this bench", and new
+  figures name the machine by its id in [MACHINES.md](MACHINES.md) instead;
+  (2) a learner's working setup, as in
+  [curriculum module 0](curriculum/00-a-working-bench.md), and each domain set-up in
+  `examples/`; (3) a **bench task**, a graded exercise with its reference solution;
+  (4) short for benchmark, a timed measurement.
 - **dogfooding** — driving jichi at a real project to find jichi's defects. Most
   of the interesting bugs in this tree were found that way, not by inspection.
 - **register** — a table that records decisions, deferrals or notices so they stay

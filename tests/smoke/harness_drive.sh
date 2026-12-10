@@ -40,9 +40,10 @@
 # weakened to pass now: the log lines are the note's verbatim, the counts are
 # the note's counts, the file shapes are the note's shapes.
 #
-# WHAT IS CHECKED (fourteen cells, M1059's label convention -- D1-D8 plus
-# D6d, D6e, D3f, D1f, D3r (M1147, the in-loop records push) and D6f
-# (M1165, the snapshot's gzip-failure line)):
+# WHAT IS CHECKED (seventeen cells, M1059's label convention -- D1-D8 plus
+# D6d, D6e, D3f, D1f, D3r (M1147, the in-loop records push), D6f (M1165,
+# the snapshot's gzip-failure line), D6g (M1273, the top-level thresholded
+# arm) and D6h (M1273, the spawn-failure arm)):
 #   1. D1 the counter and the two runs: planted runs/0008/ read as EIGHT in
 #      base 10 (the note's own incident: 0008 is octal), the drive's one run
 #      is 0009; exit 0; the log's start/end/loop lines; the start line's
@@ -161,6 +162,44 @@
 #      'gzip failed for notes/n.txt (rc=1)' naming the file and the
 #      child's rc; on the unfixed tree the drop is SILENT (no such line,
 #      the note simply absent from the snapshot) and the cell is RED.
+#   15. the end time is read in exactly the two documented forms (M1179):
+#      a STOP-driven layout, one drive per form; +01:00, a zone name, a Z,
+#      Feb 31 and unpadded fields are each refused (exit 1, 'the end time
+#      does not parse'); +0100, the bare UTC form and -0230 on a leap day
+#      give the instants they name. (The numbered bullet was added at M1273
+#      -- the cell landed at M1179 with t_plan 14->15 but no header entry.)
+#   16. D6g the snapshot's top-level thresholded arm logs a line (M1273,
+#      board [56], M1165-c): cell 14's stand-in idiom (a `gzip` that exits
+#      1, prepended to PATH for ONE run) against the TOP-LEVEL arm
+#      (SNAP_GZ_THRESHOLD :79, the boundary '>'): a background plant lands
+#      runs/0009/big.bin at EXACTLY 1000001 bytes (D6's two-dd idiom -- a
+#      1000000 file would be PLAIN and the cell would measure nothing).
+#      The 12-s mock + NO --tick override -> only the FINAL snapshot hits
+#      the stand-in, exactly one compress attempt. The record is DROPPED
+#      from recs/ (no plain twin -- an over-threshold file is only ever
+#      made by the gzip step, reference loop.sh:60-64 -- no .gz, unlinked
+#      on failure), and the log carries EXACTLY ONE 'gzip failed for
+#      big.bin (rc=1)' -- NO subdir prefix, the discriminator from cell
+#      14's subdirs-arm line; the log line is the witness, not a kept
+#      twin. stream.jsonl (~KB) stays PLAIN with no .gz twin (the
+#      threshold control: a stand-in too broad reds here).
+#   17. D6h the snapshot's spawn-failure arm logs rc=-1 (M1273, board [57],
+#      M1165-d): gzip lives at /usr/bin/gzip on this platform (measured),
+#      and the harness's OWN git children are execvp("git", ...) through
+#      PATH, so a PATH that keeps /usr/bin still finds gzip and one that
+#      drops it breaks git -- the fixture is a WRAPPER DIR symlinking EVERY
+#      /usr/bin and /bin entry EXCEPT gzip (dedup by basename), driven with
+#      env PATH="$tmp/d6h.bin" (the wrapper ALONE, not "$tmp/d6h.bin:$PATH"
+#      -- the fallback would find /usr/bin/gzip and the arm would not fire).
+#      Same 1000001-byte plant as cell 16 (the top-level arm is where the
+#      threshold bites): EXACTLY ONE 'gzip failed for big.bin (rc=-1)'
+#      (the spawn-failure value from gzip_file_p's :921 -- posix_spawnp
+#      itself fails, no child ran, no wait status to decode; reachable
+#      ONLY on the posix_spawn backend, the fork backend's execvp-ENOENT
+#      child would _exit(127) -> rc=127; distinct from rc=1), big.bin
+#      dropped from recs/ (no plain twin, no .gz), and 'records: run
+#      0009 (final)' still in the recs log (the wrapper kept git working
+#      -- a too-aggressive fixture reds here for the wrong reason).
 #
 # SECRETS: the model key is a RANDOM canary the driver draws (od -An -N12
 # -tx1 /dev/urandom, the M1053 idiom) -- never a real secret; the git token
@@ -179,12 +218,35 @@ HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
 
+# mklayout's numeric end is NOW+<n> s in UTC, and `date` spells NOW+n s
+# differently per platform: GNU accepts -d "@<epoch>", FreeBSD rejects -d
+# entirely, and uutils (M1, the 12-core workstation) accepts -d but treats -r <epoch> as a
+# FILENAME (measured: "1796710701: No such file or directory") -- so -r is
+# only safe where -d is ABSENT, and the classification
+# (fbsd/harness_drive.md) makes the probe the point of choice. Probed ONCE
+# here (the driver start), never per call: DATE_NUM=1 means -d "@<epoch>",
+# 0 means the BSD -r <epoch> spelling.
+DATE_NUM=0
+if [ "$(date -u -d "@1000000000" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" = "2001-09-09 01:46:40" ]; then
+    DATE_NUM=1
+fi
+
+# date_utc_plus SECS -- NOW+SECS s in UTC, the same value the bare form
+# parse_deadline reads (mklayout's comment above); the probe's spelling.
+date_utc_plus() {
+    if [ "$DATE_NUM" = 1 ]; then
+        date -u -d "@$(($(date +%s) + $1))" '+%Y-%m-%d %H:%M:%S'
+    else
+        date -u -r $(( $(date +%s) + $1 )) '+%Y-%m-%d %H:%M:%S'
+    fi
+}
+
 # The loader resolves each top-level reference from its JICHI_HARNESS_* env
 # setting FIRST (env wins over the config's own value). An ambient setting
 # would defeat the fixtures below, so clear all three.
 unset JICHI_HARNESS_DIR JICHI_HARNESS_MODEL_KEY_FILE JICHI_HARNESS_GIT_TOKEN_FILE
 
-t_plan 15
+t_plan 17
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -245,11 +307,13 @@ MMEOF
 # in standin.git) holds. The STORED config copy (mirror fetch's check 3) is
 # updated with the same bytes, or every fetch is refused. The far end is the
 # note's own default shape (drive.env's ZD_END_DEFAULT); a numeric end is
-# computed NOW+<n> s in UTC (the port's documented bare form).
+# computed NOW+<n> s in UTC (the port's documented bare form) via
+# date_utc_plus -- the probe picks `date`'s spelling once at driver start
+# (GNU -d "@<epoch>", else BSD -r <epoch>; fbsd/harness_drive.md).
 mklayout() {
     _mn="$1"; _mend="${2:-FAR}"
     _mcd="$tmp/$1"
-    if [ "$_mend" = FAR ]; then _mendv="2027-01-31 18:00:00 +0100"; else _mendv=$(date -u -d "@$(($(date +%s) + $_mend))" '+%Y-%m-%d %H:%M:%S'); fi
+    if [ "$_mend" = FAR ]; then _mendv="2027-01-31 18:00:00 +0100"; else _mendv=$(date_utc_plus "$_mend"); fi
     _mkc=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n'); [ -n "$_mkc" ] || _mkc="keycanary$$_"
     printf '%s\n' "$_mkc" > "$_mcd.key"; chmod 600 "$_mcd.key"
     printf 'harness-drive-token-canary-%s\n' "$_mn" > "$_mcd.tok"; chmod 600 "$_mcd.tok"
@@ -1014,6 +1078,200 @@ if [ -z "$_d15_msg" ]; then
     t_ok "15: the end time reads only YYYY-MM-DD HH:MM:SS [+-ZZZZ]: +01:00, a zone name, a Z, Feb 31 and unpadded fields are each refused (exit 1); +0100, the bare UTC form and -0230 on a leap day give the instants they name (M1179)"
 else
     t_fail "15: the end time misread --$_d15_msg"
+fi
+
+# ============================================================================
+# 16: D6g the snapshot's TOP-LEVEL thresholded arm logs a line (M1273,
+#     board [56], M1165-c)
+# ============================================================================
+# Cell 14's stand-in idiom against the TOP-LEVEL arm: a top-level file is
+# gzipped iff st.st_size > SNAP_GZ_THRESHOLD (jc_harness_drive.c:79, :1141),
+# so the plant must be EXACTLY 1000001 bytes -- D6's two-dd idiom (:600-601);
+# a 1000000-byte file would be PLAIN (the boundary is '>') and the cell would
+# measure nothing. The stand-in is cell 14's (writes nothing, exit 1): the
+# top-level arm's failure branch does not distinguish how the child failed,
+# only its rc, so exit 1 / rc=1 is the correct stand-in. NO --tick override
+# (default tick=1200) -> the 12-s mock run takes ~12 s, so ONLY the FINAL
+# snapshot fires: exactly one compress attempt, one line. On the fixed tree
+# the log carries EXACTLY ONE 'gzip failed for big.bin (rc=1)' -- NO subdir
+# prefix, the discriminator from the subdirs arm's 'gzip failed for
+# <sub>/<file>' line. big.bin is ABSENT from recs/ (NO plain twin, NO .gz
+# twin): an over-threshold file is ONLY ever made in dst by the gzip step
+# (reference loop.sh:60-64 -- the plain twin's cp -p runs in the UNDER-
+# threshold branch alone, and the over-threshold rm -f of $dst/$b is
+# defensive, only reachable from a PRIOR smaller snapshot). In this fresh
+# single (final) snapshot the plain twin was never created, so a failed
+# gzip leaves big.bin ABSENT, not KEPT -- the M1165 log line is the
+# witness, not a kept twin. big.bin.gz is ABSENT (unlinked on failure
+# :943). stream.jsonl (~KB) stays PLAIN with NO .gz twin: the threshold
+# control (it did NOT cross; a stand-in that broke small files reds here).
+mklayout d6g || { t_fail "16: D6g the layout init failed: $(head -n 3 "$tmp/d6g.init")"; t_done; }
+D6g="$tmp/d6g"
+mkdir -p "$D6g/runs/0008"
+pin_real "$D6g"
+# The PATH fixture: the SAME stand-in as cell 14 (the child's rc is what the
+# top-level arm logs; the stand-in's exit 1 is the child's exit status).
+mkdir -p "$tmp/d6g.bin"
+printf '#!/bin/sh\nexit 1\n' > "$tmp/d6g.bin/gzip"
+chmod 755 "$tmp/d6g.bin/gzip"
+# A PLANT ~+2 s, driven by the log (cell 14's background-chain idiom): wait
+# for 'run 0009: start', sleep 2, then the two-dd 1000001-byte plant. The
+# 12-s mock keeps the run alive past the plant; the ONLY snapshot that sees
+# it is the FINAL one, ~+12 s.
+sh -c '
+    _i=0
+    while ! grep -qF "run 0009: start" "$1/harness.log" 2>/dev/null; do
+        _i=$((_i + 1)); [ "$_i" -gt 30 ] && break
+        sleep 1
+    done
+    sleep 2
+    mkdir -p "$1/runs/0009"
+    dd if=/dev/zero of="$1/runs/0009/big.bin" bs=1024 count=976 2>/dev/null
+    dd if=/dev/zero of="$1/runs/0009/big.bin" bs=1 count=1 seek=1000000 2>/dev/null
+' _ "$D6g" &
+_d6gplant=$!
+mm_start "$tmp/delay12.mm" "$tmp/mm_d6g" 8 || { t_fail "16: D6g the mockmodel did not start"; t_done; }
+setjicfg "$D6g"
+with_deadline 60 env PATH="$tmp/d6g.bin:$PATH" "$HBIN" --config "$D6g.cfg" drive --tenant lead --once \
+    < /dev/null > "$tmp/d6g.out" 2> "$tmp/d6g.err"
+rc_d6g=$?
+wait "$_d6gplant" 2>/dev/null
+mm_stop
+_d6glog="$D6g/harness.log"
+_d6gregs="$D6g/recs/runs/0009"
+_d6gbad=0
+# Class 1 (the PRIMARY red, the M1165-unfixed tree): NO line at all -- the
+# silent drop. Class 2: a line that is not EXACTLY once. The needle is the
+# stable tail after the variable 'snapshot 0009 (final): ' prefix; the
+# ABSENCE of a subdir prefix is what keeps the subdirs arm's line out of
+# this count.
+$G -qF "gzip failed for big.bin (rc=1)" "$_d6glog" 2>/dev/null || _d6gbad=1
+_d6gcount=$($G -cF "gzip failed for big.bin (rc=1)" "$_d6glog" 2>/dev/null || true)
+case "$_d6gcount" in ''|*[!0-9]*) _d6gcount=0 ;; esac
+[ "$_d6gcount" -eq 0 ] || { [ "$_d6gcount" = 1 ] || _d6gbad=2; }
+# Class 3: the twin state is wrong -- big.bin must be ABSENT (no plain twin
+# was ever created for an over-threshold file, and none may appear -- a
+# present big.bin would mean the file was copied plain, i.e. the threshold
+# or the gzip branch is broken) with the .gz also ABSENT (unlinked on
+# failure :943), and stream.jsonl (~KB) must stay PLAIN with no .gz twin
+# (the threshold control: it did NOT cross, the threshold is measured, not
+# assumed).
+[ -e "$_d6gregs/big.bin" ] && _d6gbad=3
+[ -e "$_d6gregs/big.bin.gz" ] && _d6gbad=3
+[ -f "$_d6gregs/stream.jsonl" ] || _d6gbad=3
+[ -e "$_d6gregs/stream.jsonl.gz" ] && _d6gbad=3
+# Class 4: no 'run 0009: end rc=0 after' -- the run did not complete, the
+# cell is vacuous.
+! $G -qF "run 0009: end rc=0 after" "$_d6glog" 2>/dev/null && _d6gbad=4
+if [ "$rc_d6g" -ne 0 ] || [ "$_d6gbad" -ne 0 ]; then
+    t_fail "16: D6g the snapshot's top-level thresholded arm (M1165-c, board [56]) (class $_d6gbad: 1=NO 'gzip failed for big.bin (rc=1)' log line -- the M1165-UNFIXED tree's silent drop, the red 2=the line is not EXACTLY once (got ${_d6gcount:-0}) 3=recs/runs/0009's twin state wrong (big.bin PRESENT -- the over-threshold file was copied plain, the threshold/gzip branch is broken -- or big.bin.gz PRESENT, or stream.jsonl not PLAIN without a .gz twin -- the threshold control) 4=no 'run 0009: end rc=0 after' (the run did not complete, the cell is vacuous); rc=$rc_d6g; recs/runs/0009 tree: $(find "$_d6gregs" -type f 2>/dev/null | head -n 8 | tr '\n' ' '); log tail: $(tail -n 3 "$_d6glog" 2>/dev/null | tr '\n' ';'))"
+else
+    t_ok "16: D6g a stand-in gzip (exit 1) on PATH makes the snapshot's TOP-LEVEL thresholded arm (SNAP_GZ_THRESHOLD, the boundary '>') DROP runs/0009/big.bin (1000001 bytes, D6's two-dd plant) from recs/ (no plain twin -- an over-threshold file is only ever made by the gzip step, reference loop.sh:60-64 -- and no .gz, unlinked on failure) and log EXACTLY ONE 'gzip failed for big.bin (rc=1)' (NO subdir prefix -- the discriminator from the subdirs arm's line; the log line is the witness, not a kept twin), while stream.jsonl (~KB, under the threshold) stays PLAIN with no .gz twin: the threshold is measured, not assumed (M1165-c, M1273, board [56])"
+fi
+
+# ============================================================================
+# 17: D6h the snapshot's SPAWN-FAILURE arm logs rc=-1 (M1273, board [57],
+#     M1165-d)
+# ============================================================================
+# gzip lives at /usr/bin/gzip on this platform (measured; /bin is a symlink
+# to /usr/bin), so a PATH that keeps /usr/bin still finds it, and a PATH
+# that drops it also drops the harness's OWN git children (execvp("git", ...))
+# -- the snapshot would fail for the WRONG reason. The fixture is therefore
+# a WRAPPER DIR symlinking EVERY /usr/bin and /bin entry EXCEPT gzip (dedup
+# by basename): every command the harness children might exec (git, sh,
+# sleep, date, ...) resolves, and ONLY the gzip spawn fails with ENOENT.
+# Drive with env PATH="$tmp/d6h.bin" -- the wrapper ALONE, NOT
+# "$tmp/d6h.bin:$PATH": the fallback would find /usr/bin/gzip and the arm
+# would not fire. The driver's own git/sh run BEFORE the drive under the
+# normal PATH; the run's jichi child is pin_real'd at an ABSOLUTE path, so
+# it needs no wrapper entry.
+#
+# THE BACKEND IS LOAD-BEARING: the note's 'rc=-1 from gzip_file_p's :921'
+# (no child to decode) is reachable ONLY on the posix_spawn backend, where
+# posix_spawnp itself fails (ENOENT: gzip not on PATH) and jc_spawn returns
+# an error so *fail_rc = -1 is stored at :921. On the DEFAULT fork backend
+# fork() succeeds and the child's execvp("gzip") fails with ENOENT, so the
+# child _exit(127)s (jc_spawn.c:184, JC_CHILD_EXIT) and the parent decodes
+# the child's rc as 127 -- a DIFFERENT value. The cell therefore drives with
+# JICHI_SPAWN_BACKEND=posix_spawn (the wrapper still governs the child's
+# PATH through the posix envp, so only the gzip spawn fails). On the fixed
+# tree: the top-level arm (same 1000001-byte plant as cell 16) logs EXACTLY
+# ONE 'gzip failed for big.bin (rc=-1)' -- the spawn-failure value from
+# gzip_file_p's :921 (DISTINCT from cell 16's rc=1, a real child exit) --
+# drops big.bin from recs/ (no plain twin, no .gz, same as cell 16), and the
+# recs snapshot STILL COMMITS (the wrapper kept git working: a
+# too-aggressive fixture reds at class 5 for the wrong reason).
+mklayout d6h || { t_fail "17: D6h the layout init failed: $(head -n 3 "$tmp/d6h.init")"; t_done; }
+D6h="$tmp/d6h"
+mkdir -p "$D6h/runs/0008"
+pin_real "$D6h"
+# The PATH fixture: a wrapper dir symlinking EVERY entry of /usr/bin AND
+# /bin EXCEPT gzip (dedup by basename; /bin is a symlink to /usr/bin on this
+# platform, so the dedup matters). The loop is cheap (a few hundred entries).
+mkdir -p "$tmp/d6h.bin"
+for _p in /usr/bin/* /bin/*; do
+    _b=$(basename "$_p")
+    [ "$_b" = gzip ] && continue
+    [ -e "$_p" ] || continue
+    ln -sf "$_p" "$tmp/d6h.bin/$_b" 2>/dev/null
+done
+# git is not in /usr/bin or /bin everywhere: FreeBSD's ports put it in
+# /usr/local/bin (FreeBSD 15.1 row, 2026-12-07). Link the git PATH finds, so
+# the recs commit fails only for the reason this cell plants.
+if [ ! -e "$tmp/d6h.bin/git" ] && _d6hgit=$(command -v git 2>/dev/null); then
+    ln -sf "$_d6hgit" "$tmp/d6h.bin/git" 2>/dev/null
+fi
+_d6hwrap=$(ls "$tmp/d6h.bin" 2>/dev/null | wc -l | tr -d ' ')
+[ -e "$tmp/d6h.bin/gzip" ] && { t_fail "17: D6h the wrapper fixture LEAKS gzip (the spawn-failure arm cannot fire)"; t_done; }
+[ -e "$tmp/d6h.bin/git" ] || { t_fail "17: D6h the wrapper fixture is missing git (the recs commit would fail for the wrong reason)"; t_done; }
+# Same 1000001-byte plant as cell 16 (the top-level arm is where the
+# threshold bites; a spawn failure on the subdirs arm would log the
+# subdirs needle, not this cell's).
+sh -c '
+    _i=0
+    while ! grep -qF "run 0009: start" "$1/harness.log" 2>/dev/null; do
+        _i=$((_i + 1)); [ "$_i" -gt 30 ] && break
+        sleep 1
+    done
+    sleep 2
+    mkdir -p "$1/runs/0009"
+    dd if=/dev/zero of="$1/runs/0009/big.bin" bs=1024 count=976 2>/dev/null
+    dd if=/dev/zero of="$1/runs/0009/big.bin" bs=1 count=1 seek=1000000 2>/dev/null
+' _ "$D6h" &
+_d6hplant=$!
+mm_start "$tmp/delay12.mm" "$tmp/mm_d6h" 8 || { t_fail "17: D6h the mockmodel did not start"; t_done; }
+setjicfg "$D6h"
+# JICHI_SPAWN_BACKEND=posix_spawn: the rc=-1 spawn-failure arm (gzip_file_p
+# :921) is only reachable on this backend (the fork backend's execvp-ENOENT
+# child _exit(127)s -> rc=127). See the cell 17 header.
+with_deadline 60 env JICHI_SPAWN_BACKEND=posix_spawn PATH="$tmp/d6h.bin" "$HBIN" --config "$D6h.cfg" drive --tenant lead --once \
+    < /dev/null > "$tmp/d6h.out" 2> "$tmp/d6h.err"
+rc_d6h=$?
+wait "$_d6hplant" 2>/dev/null
+mm_stop
+_d6hlog="$D6h/harness.log"
+_d6hrecs="$D6h/recs/runs/0009"
+_d6hbad=0
+# Class 1 (the PRIMARY red, the M1165-unfixed tree): NO line at all.
+# Class 2: not EXACTLY once. The needle's rc=-1 is the spawn-failure value,
+# DISTINCT from cell 16's rc=1 -- a generic 0/1/-1 mismatch reds here.
+$G -qF "gzip failed for big.bin (rc=-1)" "$_d6hlog" 2>/dev/null || _d6hbad=1
+_d6hcount=$($G -cF "gzip failed for big.bin (rc=-1)" "$_d6hlog" 2>/dev/null || true)
+case "$_d6hcount" in ''|*[!0-9]*) _d6hcount=0 ;; esac
+[ "$_d6hcount" -eq 0 ] || { [ "$_d6hcount" = 1 ] || _d6hbad=2; }
+# Class 3: the twin state is wrong -- big.bin must be ABSENT (no plain
+# twin, no .gz -- same as cell 16). Class 4: the run did not complete.
+# Class 5: the recs snapshot commit is MISSING -- the wrapper broke git (a
+# too-aggressive fixture reds here for the wrong reason; the wrapper is
+# every /usr/bin and /bin entry except gzip, so git MUST be in it).
+[ -e "$_d6hrecs/big.bin" ] && _d6hbad=3
+[ -e "$_d6hrecs/big.bin.gz" ] && _d6hbad=3
+! $G -qF "run 0009: end rc=0 after" "$_d6hlog" 2>/dev/null && _d6hbad=4
+git -C "$D6h/recs" log --oneline 2>/dev/null | $G -qF "records: run 0009 (final)" || _d6hbad=5
+if [ "$rc_d6h" -ne 0 ] || [ "$_d6hbad" -ne 0 ]; then
+    t_fail "17: D6h the snapshot's spawn-failure arm (M1165-d, board [57]) (class $_d6hbad: 1=NO 'gzip failed for big.bin (rc=-1)' log line -- the M1165-UNFIXED tree's silent drop, the red 2=the line is not EXACTLY once (got ${_d6hcount:-0}) 3=recs/runs/0009's twin state wrong (big.bin or big.bin.gz PRESENT -- the over-threshold file should be dropped from recs/, no plain twin, no .gz) 4=no 'run 0009: end rc=0 after' (the run did not complete, the cell is vacuous) 5='records: run 0009 (final)' NOT in the recs log (the wrapper broke git -- the fixture is too aggressive, the cell reds for the WRONG reason); wrapper entries=$_d6hwrap; rc=$rc_d6h; recs/runs/0009 tree: $(find "$_d6hrecs" -type f 2>/dev/null | head -n 8 | tr '\n' ' '); log tail: $(tail -n 3 "$_d6hlog" 2>/dev/null | tr '\n' ';'))"
+else
+    t_ok "17: D6h a PATH of a wrapper dir symlinking every /usr/bin and /bin entry EXCEPT gzip (entry count $_d6hwrap; the wrapper ALONE on PATH, so the gzip spawn fails with ENOENT while the git children still resolve), driven on the posix_spawn backend (the fork backend's execvp-ENOENT child would _exit(127) -> rc=127), makes the snapshot's top-level arm log EXACTLY ONE 'gzip failed for big.bin (rc=-1)' (the SPAWN-FAILURE value from gzip_file_p's :921 -- posix_spawnp failed, no child ran, no wait status to decode; distinct from cell 16's rc=1, a real child exit), drops big.bin (1000001 bytes) from recs/ (no plain twin, no .gz), and the recs snapshot STILL COMMITS ('records: run 0009 (final)' in the recs log -- the wrapper kept git working): the arm fires and nothing else does (M1165-d, M1273, board [57])"
 fi
 
 t_done

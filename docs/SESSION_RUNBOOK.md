@@ -122,7 +122,8 @@ setsid sh scripts/tier-v-openbsd.sh ... > log 2>&1 < /dev/null &   # detached
 # then poll in SEPARATE short commands that hold nothing hostage
 ```
 
-Measured on this bench, so the next estimate starts from numbers rather than a
+Measured on 2026-08-19 (M482a; the machine was not recorded, see
+[MACHINES.md](MACHINES.md)), so the next estimate starts from numbers rather than a
 guess: unit suite **~1 min**, `make smoke-faults` **~2 min**, `make smoke`
 **~8 min**, an OpenBSD or NetBSD row with `--reuse` **~9–11 min**, a full OpenBSD
 autoinstall row **~25 min**. Anything at or above a single command's ceiling must
@@ -334,18 +335,20 @@ ratio before telling them what to type.*
 
 `git pull` gets you **all of the code, tests, docs and rigs**, and nothing else.
 That is the correct split — the rest is either enormous, secret, or a property
-of the bench — but it means four things have to be re-established, and one of
+of the machine — but it means four things have to be re-established, and one of
 them is easy to get silently wrong.
 
 - **Travels in git** (clone, build, gate): `src`, `tests`, `docs`, and `scripts/tier-*.sh` — every row rebuilds itself.
-- **Does NOT travel** — re-establish these, in this order: the **bench reference** (re-measure it), VM images (rigs re-download), toolchains (zig, NDK, adb, qemu), and access tokens (never in git).
+- **Does NOT travel** — re-establish these, in this order: the **reference build time** (re-measure it), VM images (rigs re-download), toolchains (zig, NDK, adb, qemu), and access tokens (never in git).
 
-### The one that bites: the bench reference
+### The one that bites: the reference build time
 
 Every `JC_SMOKE_TIMEOUT_MULT` in this repository is a **ratio**, not a constant:
-`device build seconds ÷ this bench's build seconds`. The published rows divide
-by **6.19 s** (and older ones by threadwork's **4.00 s** — both are stated at
-every figure, deliberately).
+`device build seconds ÷ the reference machine's build seconds`, both for the same
+commit. The published rows divide by **6.19 s**, measured on M1 (12-core
+workstation), and older ones by **4.00 s**, whose machine was not recorded. Both
+terms are stated at every figure, deliberately, and [MACHINES.md](MACHINES.md) lists
+every reference figure with its machine, date and commit.
 
 On a new machine that denominator is wrong, and nothing will tell you. A
 multiplier that is too small makes healthy runs fail; too large, and a real
@@ -356,7 +359,8 @@ make clean && time make WERROR=1     # three runs, take the median
 ```
 
 Write that number down and quote it beside every new multiplier, the way the
-existing rows do. **Do not copy a multiplier from an existing row** — copy the
+existing rows do, with your machine's id from [MACHINES.md](MACHINES.md), the date
+and the commit. If your machine has no row there, add one. **Do not copy a multiplier from an existing row** — copy the
 *formula*.
 
 ### The other three
@@ -373,7 +377,7 @@ existing rows do. **Do not copy a multiplier from an existing row** — copy the
 git pull
 scripts/preflight.sh            # step 0 of this runbook still applies
 make ci                         # establish the baseline BEFORE changing anything
-make clean && time make WERROR=1   # the new bench reference
+make clean && time make WERROR=1   # the new reference build time
 ```
 
 Run `make ci` **before** your first edit, not after. A green gate on the new

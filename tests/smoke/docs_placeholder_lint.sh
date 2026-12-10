@@ -23,7 +23,7 @@
 #                 which only a reader can tell.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 5
+t_plan 9
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # The floor is the shipped page count when it was set (M879): a find over the wrong
@@ -47,6 +47,8 @@ ph_check() {
 
     _pc_unexempt=0
     _pc_exempt=0
+    _pc_fence_file=""
+    _pc_fence_lines=""
     # 14890 (SV:0224): the run-0100 rejection entry names the driver's dead token
     # bare in prose ("the @SHIM@ and pins/current bugs ..."); the LOG is append-only,
     # so it is exempted by line number and every FUTURE token goes in backticks.
@@ -109,16 +111,40 @@ ph_check() {
                 ;;
         esac
 
-        # Rule 2: LOG.md code spans (odd backticks before token)
+        # Rule 2: a QUOTED token in a record. Under docs/internal/ (never shipped) a
+        # token inside a fenced code block, or inside an inline code span, is a
+        # quotation. Every token of the line must be quoted: a line whose first
+        # token is in a span and whose second is bare is a finding. (Until
+        # 2026-11-28 this rule read one file, the drive's LOG, looked at the
+        # first token of a line only, and knew no fenced block.)
         case "$_pc_rel" in
-            docs/internal/drive/2026-11-05-harness-port/LOG.md)
-                _pc_line_content=$(sed -n "${_pc_linenum}p" "$_pc_file")
-                _pc_temp=$(printf '%s' "$_pc_line_content" | sed 's/@[A-Z][A-Z0-9_]*@.*//')
-                if [ "$_pc_temp" = "$_pc_line_content" ]; then
-                    _pc_temp=$(printf '%s' "$_pc_line_content" | sed 's/{{ ?[A-Z][A-Z0-9_]* ?}}.*//')
+            docs/internal/*)
+                if [ "$_pc_fence_file" != "$_pc_file" ]; then
+                    # The lines of this file that are a fence line or inside a
+                    # fenced block, as " 12 13 14 ": computed once per file.
+                    _pc_fence_file="$_pc_file"
+                    _pc_fence_lines=" $(awk '/^[ \t]*(```|~~~)/ { f = !f; printf "%d ", NR; next } f { printf "%d ", NR }' "$_pc_file")"
                 fi
-                _pc_backticks=$(printf '%s' "$_pc_temp" | tr -cd '`' | wc -c)
-                if [ $(( _pc_backticks % 2 )) -eq 1 ]; then
+                case "$_pc_fence_lines" in
+                    *" $_pc_linenum "*)
+                        _pc_exempt=$(( _pc_exempt + 1 ))
+                        continue ;;
+                esac
+                # Every token of the line inside a code span: an odd number of
+                # backticks stands before it. ([A-Z0-9_][A-Z0-9_]+ and the
+                # bracketed braces: an awk without interval expressions reads
+                # them the same.)
+                _pc_allspan=$(sed -n "${_pc_linenum}p" "$_pc_file" | awk '{
+                    s = $0; n = 0; ok = 1; seen = 0
+                    while (match(s, /@[A-Z][A-Z0-9_][A-Z0-9_]+@|[{][{] ?[A-Z][A-Z0-9_]* ?[}][}]/)) {
+                        pre = substr(s, 1, RSTART - 1)
+                        n += gsub(/`/, "`", pre)
+                        if (n % 2 == 0) ok = 0
+                        seen = 1
+                        s = substr(s, RSTART + RLENGTH)
+                    }
+                    print (seen && ok) ? 1 : 0 }')
+                if [ "$_pc_allspan" = "1" ]; then
                     _pc_exempt=$(( _pc_exempt + 1 ))
                     continue
                 fi
@@ -409,10 +435,20 @@ ph_check() {
     rm -f "$_pc_hits_unexempt"
 }
 
+# ph_message RESULT ROOT -- the failure's text for a tree-mode result: the count
+# and EVERY unexempted line. Until 2026-11-28 it was the first five (`head -5`),
+# and a gate that had nine lines to fix showed five (cell 9).
+ph_message() {
+    _pm_lines=$(printf '%s\n' "$1" | grep -E "$PAT" | while IFS= read -r _pm_l; do printf '%s\n' "${_pm_l#$2/}"; done)
+    _pm_n=$(printf '%s\n' "$_pm_lines" | grep -c .)
+    printf 'unfilled placeholders, %s line(s), every one named here: %s' "$_pm_n" \
+        "$(printf '%s\n' "$_pm_lines" | tr '\n' '|')"
+}
+
 # Run check 2 on real tree
 _ph_result=$(ph_check "$root" "tree")
 if printf '%s' "$_ph_result" | grep -qE '@[A-Z][A-Z0-9_]{2,}@'; then
-    t_fail "unfilled placeholders: $(printf '%s' "$_ph_result" | head -5 | while IFS= read -r _pc_line; do printf '%s\n' "${_pc_line#$root/}"; done | head -5)"
+    t_fail "$(ph_message "$_ph_result" "$root")"
 else
     t_ok "no page carries an unfilled template placeholder"
 fi
@@ -462,6 +498,103 @@ if printf '%s' "$_ph_result_c" | grep -qE '@TMP@'; then
     t_ok "perturb c: fresh report file with bare @TMP@ reports 1 unexempted hit"
 else
     t_fail "perturb c: fresh report file with bare @TMP@ reports no unexempted hits (0), want 1"
+fi
+
+# --- 6-9: quotations in the records, and the whole list (the threadwork review) ---
+# THE DEFECT (2026-11-28, the gate run of 6953efae). A design note of the drive
+# quoted a review prompt's markers in backticks, `@BASE@` and `@HEAD@`, in a page
+# under docs/internal/. The gate went red on check 2, and its message named FIVE
+# of the NINE lines (`head -5`): a fixer who sees five fixes five, and the next
+# gate is red again. Two faults:
+#   - the list was cut. Every unexempted line is printed now, with the count.
+#   - a quotation was a finding. The code-span rule covered ONE file, the drive's
+#     LOG, so every new note that quoted a marker needed a rule of its own (there
+#     were nine such file+token rules).
+# MEASURED before the rule was widened (36b22edc6): 87 lines in the tree hold a
+# token, ALL under docs/internal/; 60 of them in an inline code span or a fenced
+# code block, 27 bare (the LOG's nine numbered lines and three reports of
+# 2026-11-22). The shipped pages hold none.
+# THE RULE NOW: under docs/internal/ (records, never shipped) a token inside an
+# inline code span or a fenced code block is a quotation and is not a finding,
+# in every page. A bare token there is a finding, as before. OUTSIDE
+# docs/internal/ nothing changed: a token is a finding even in backticks,
+# because a template's placeholder can sit in a code span or a code block, and
+# that page ships.
+
+# --- 6: a quoted marker in a NEW internal note is not a finding ------------------
+_ph_s6=$(smoke_tmp)
+mkdir -p "$_ph_s6/docs/internal/drive/x/notes"
+cat > "$_ph_s6/docs/internal/drive/x/notes/M0000.md" <<'EOF'
+# a design note
+
+The prompt's markers are `@BASE@` and `@HEAD@`, and one line quotes `@BASE@` twice: `@BASE@`.
+
+```
+git diff @BASE@ @HEAD@
+```
+
+~~~sh
+echo "@HELD@"
+~~~
+EOF
+_ph_r6=$(ph_check "$_ph_s6" "count")
+_ph_n6=$(printf '%s\n' "$_ph_r6" | grep -c .)
+if [ "$_ph_n6" -eq 0 ]; then
+    t_ok "a marker quoted in an inline code span or in a fenced code block of a page under docs/internal/ is not a finding (a new note, no rule of its own)"
+else
+    t_fail "a note under docs/internal/ that only QUOTES markers (code spans, two fenced blocks) reports $_ph_n6 unexempted line(s), want 0: $(printf '%s' "$_ph_r6" | tr '\n' '|' | head_bytes 400)"
+fi
+
+# --- 7: a bare token in that note, and a line with one quoted and one bare ---------
+cat >> "$_ph_s6/docs/internal/drive/x/notes/M0000.md" <<'EOF'
+
+Held by @HELD@ (bare: a finding).
+The first is quoted, `@BASE@`, and the second is not: @HEAD@.
+EOF
+_ph_r7=$(ph_check "$_ph_s6" "count")
+_ph_n7=$(printf '%s\n' "$_ph_r7" | grep -c .)
+if [ "$_ph_n7" -eq 2 ]; then
+    t_ok "in the same note a bare token is a finding, and so is a line whose FIRST token is quoted and whose second is bare (2 lines)"
+else
+    t_fail "a note with one bare token and one line that mixes a quoted and a bare token reports $_ph_n7 unexempted line(s), want 2: $(printf '%s' "$_ph_r7" | tr '\n' '|' | head_bytes 400)"
+fi
+
+# --- 8: a SHIPPED page: a token is a finding even in backticks and in a block ------
+_ph_s8=$(smoke_tmp)
+mkdir -p "$_ph_s8/docs"
+cat > "$_ph_s8/docs/GUIDE.md" <<'EOF'
+# a shipped page
+
+The commit is `@SHA@`.
+
+```
+@EVIDENCE@
+```
+EOF
+_ph_r8=$(ph_check "$_ph_s8" "count")
+_ph_n8=$(printf '%s\n' "$_ph_r8" | grep -c .)
+if [ "$_ph_n8" -eq 2 ]; then
+    t_ok "outside docs/internal/ a token is a finding in a code span and in a fenced block (2 lines): a template's placeholder can sit in either, and the page ships"
+else
+    t_fail "a shipped page with a token in a code span and one in a fenced block reports $_ph_n8 unexempted line(s), want 2 (the quotation rule must not reach shipped pages): $(printf '%s' "$_ph_r8" | tr '\n' '|' | head_bytes 300)"
+fi
+
+# --- 9: the whole list is printed, never the first five ---------------------------
+_ph_s9=$(smoke_tmp)
+mkdir -p "$_ph_s9/docs"
+_ph_i=0
+while [ "$_ph_i" -lt 9 ]; do
+    _ph_i=$((_ph_i + 1))
+    printf '# page %s\n\nline two\nHeld by @HELD@\n' "$_ph_i" > "$_ph_s9/docs/P$_ph_i.md"
+done
+_ph_r9=$(ph_check "$_ph_s9" "tree")
+_ph_m9=$(ph_message "$_ph_r9" "$_ph_s9")
+# The text is one line (a t_fail message); count the NAMES in it, not its lines.
+_ph_n9=$(printf '%s\n' "$_ph_m9" | grep -o 'docs/P[1-9]\.md:4:' | sort -u | grep -c .)
+if [ "$_ph_n9" -eq 9 ] && printf '%s' "$_ph_m9" | grep -q '9 line(s)'; then
+    t_ok "nine unexempted lines are ALL named in the failure's text, with their count (a fixer who sees five fixes five)"
+else
+    t_fail "nine pages with a bare token: the failure's text names $_ph_n9 of them (want 9, and the count): $(printf '%s' "$_ph_m9" | tr '\n' '|' | head_bytes 500)"
 fi
 
 t_done

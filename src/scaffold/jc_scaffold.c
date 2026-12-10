@@ -2309,7 +2309,7 @@ static const char *const FILE_MENTOR[] = {
 
 static const char *const FILE_CMD_LEARN[] = {
     "---\n",
-    "description: Mine recent logs for recurring problems and draft lessons.\n",
+    "description: Mine recent logs for recurring problems and draft lessons FOR THE AGENT.\n",
     "agent: mentor\n",
     "subtask: true\n",
     "output: .jichi/lessons.draft.md\n",

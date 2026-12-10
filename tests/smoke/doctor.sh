@@ -11,7 +11,7 @@
 # to exercise the warning branch on a Linux box.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 8
+t_plan 11
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -157,6 +157,51 @@ if [ "$_stale" -eq 0 ]; then
 else
     t_fail "doctor still carries the retired 'platform is not Linux' line ($_stale) -- \
 that is a second, Linux-only verdict beside the one PLATFORMS.md owns"
+fi
+
+# M1254 B1/B2 (SV:0248 C2, card [107]): a `doctor` run that did not pass --live
+# must say the model was never checked live, and name BOTH ways to close it
+# (the in-run check_model tool and `doctor --live`), on the SAME line; a run
+# that DID pass --live must not say it (the probe already checked). The offline
+# config's model (port 9, discard) is unreachable, so the run's exit code is
+# already 1 from the reachability FAIL -- the cell asserts the LINE, not the
+# code. RED before the fix: the first half (the line does not exist yet).
+with_deadline 40 "$BIN" --config "$tmp/config.json" doctor \
+    < /dev/null > "$tmp/out9" 2>&1; rc9=$?
+# Three single-pattern greps piped: the line that says 'not checked live' is
+# the one that must also name check_model and --live (B1 says the line names
+# BOTH ways), so a file-wide grep for each would pass three scattered lines.
+if grep "not checked live" "$tmp/out9" | grep "check_model" | grep -q -- "--live"; then
+    t_ok "doctor without --live says the model was not checked live, naming check_model and --live"
+else
+    t_fail "doctor without --live does not say the model was not checked live (rc=$rc9); out=$(head_bytes 400 "$tmp/out9")"
+fi
+
+with_deadline 60 "$BIN" --config "$tmp/config.json" doctor --live \
+    < /dev/null > "$tmp/out9live" 2>&1; rc9=$?
+if grep -q "not checked live" "$tmp/out9live"; then
+    t_fail "doctor --live still says the model was not checked live (rc=$rc9); out=$(head_bytes 400 "$tmp/out9live")"
+else
+    t_ok "doctor --live does not say the model was not checked live (the probe already checked)"
+fi
+
+# M1256 B3 (the R:a12b4743 WRONG row): the no-model state. The loader materialises
+# a placeholder model, so `n = jc_config_model_count()` is 1, not 0 -- the M1254
+# note's B3 premise (n == 0) was unreachable, and the gate `!live && n > 0` fired
+# here, printing 'not checked live' beside the M709 FAIL and naming `?`. The gate
+# now reuses the M709 FAIL's own named-model test (main.c). RED before that fix:
+# the not-checked-live line IS present below.
+_nmhome=$(smoke_tmp)
+mkdir -p "$_nmhome"
+printf '%s' '{"models":[],"lowResource":false}' > "$_nmhome/c.json"
+with_deadline 40 env HOME="$_nmhome" JC_CONFIG= "$BIN" --config "$_nmhome/c.json" doctor \
+    < /dev/null > "$_nmhome/out" 2>&1; rcnm=$?
+_nmc=$(grep -c 'no model is configured' "$_nmhome/out" || true)
+_ncl=$(grep -c 'not checked live' "$_nmhome/out" || true)
+if [ "$rcnm" -eq 1 ] && [ "$_nmc" -ge 1 ] && [ "$_ncl" -eq 0 ]; then
+    t_ok "doctor with no model configured prints no 'not checked live' line (the M709 FAIL is the whole report)"
+else
+    t_fail "doctor in the M709 no-model state (rc=$rcnm, no-model FAIL count=$_nmc) printed 'not checked live' $_ncl time(s) -- it must not: that line names a model that does not exist; out=$(head_bytes 400 "$_nmhome/out")"
 fi
 
 t_done

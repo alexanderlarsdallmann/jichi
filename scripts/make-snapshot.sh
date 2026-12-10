@@ -178,7 +178,14 @@ if [ "$DO_COMMIT" -eq 1 ]; then
         echo "  user.email in the development repository (git config user.name ...)" >&2
         exit 2
     fi
-    ( cd "$DEST" && git init -q && git add -A && \
+    # `add -A -f`: the snapshot holds files that the tree's own .gitignore
+    # ignores (tracked in the development repository, five today, below
+    # .jichi/). In this NEW repository they are untracked and ignored, and a
+    # plain `add -A` left them out of the public first commit: measured,
+    # 2780 of 2785 files. $DEST holds tracked files only, so forcing adds
+    # nothing that was not meant to ship. tests/smoke/shipped_repo_lint.sh
+    # holds this line.
+    ( cd "$DEST" && git init -q && git add -A -f && \
       GIT_AUTHOR_NAME="$SNAME" GIT_AUTHOR_EMAIL="$SMAIL" \
       GIT_COMMITTER_NAME="$SNAME" GIT_COMMITTER_EMAIL="$SMAIL" \
       git commit -q -F - <<EOF

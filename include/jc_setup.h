@@ -255,6 +255,14 @@ void jc_setup_start_script(const struct jc_setup_preset *preset,
  * "task.sh", "review.sh", "test.sh"). Never NULL. Pure. */
 const char *jc_setup_script_name(const struct jc_setup_preset *preset);
 
+/* 1 when `cfg` is a place jichi reads a config from by itself: one of the two
+ * project names (local/config.json, .jichi/config.json) or the global file
+ * (~/.jichi). A config there is merged with the other by plain `jichi`; any
+ * other path is read only when it is given with --config, and then alone. The
+ * start script and the wizard's "Next steps" both decide by this. Pure but
+ * for reading the home directory's name. */
+int jc_setup_cfg_is_discovered(const char *cfg);
+
 /* Map a source-file extension (no leading dot; case-insensitive) to the name of
  * the language scaffold pack it implies ("c-cli"/"python-cli"/"zig-cli"/
  * "godot"), or NULL if the extension isn't a recognized primary language. Used

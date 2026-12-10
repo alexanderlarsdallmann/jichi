@@ -27,9 +27,14 @@
 # D1-D5 dead-clone collision group, 100-104; M1197-b: 105 the B3 teeth, the
 # sweep build must build all three programs so the install driver is swept;
 # see the briefs' cell tables for
-# U1-U5, L1-L13, V1-V14, S1-S13, C1-C11, R1-R9, and G1-G26 + G14b + G30a +
+# U1-U5, L1-L13, V1-V14, S1-S13, C1-C11, R1-R17, and G1-G26 + G14b + G30a +
 # G30b (67-95, the orchestrator's end-to-end cells) + G15r + G15v (96-97) +
-# the two M1178 cells (98-99); M1202 wave 2b: 106 the D2 default-hold arm
+# the two M1178 cells (98-99); M1214 step 1: the red cells R10-R16 (67-74,
+# NOT REPLAYED / NOT REPLAYED +K / WITH DOCS ... / prose-claim / claim-less
+# SILENT / rejected neighbours / INVALID is-not-built / INVALID not-found) +
+# the seven re-pinned 5-counter summaries; M1214-s4: cell 131 (R17, the
+# zero/one-middle-word claims in one range: two NOT REPLAYED lines + the
+# ONE-SPACE nlist join); M1202 wave 2b: 106 the D2 default-hold arm
 # + the D3 landing.decision record, 107 the approve verb skeleton;
 # M1202 wave 2b follow-up (hunk-audit F2/F3/F4 + F5-F8/F11 teeth):
 # extensions of 76/77 + 106 pin the D3 record's field bytes
@@ -58,7 +63,7 @@
 
 command -v git >/dev/null 2>&1 || t_skip "git not available"
 
-t_plan 116
+t_plan 132
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -82,7 +87,7 @@ ADDR="ops@example.com"
 OTHER="other@example.com"        # the "wrong" identity / co address
 JB="53a1ef4e"                    # a stable hex8 the good commits carry
 JM="jlu/qwen3-coder-next"        # the good Jichi-Model (never a priced id)
-PRICED="anthropic/claude-x"      # a stable fake priced-model id
+PRICED="anthropic/claude-x"      # a stable id outside the allowed prefix (host.ledgerModels is ["jlu/"], P90)
 
 # A fixture failure emits one t_fail per cell so the plan stays honest.
 fixture_fail() {
@@ -336,16 +341,20 @@ L12N=2
 L13=$(_lcdd6 l13 "L13 dd6-outside" "docs/analysis/dd6.txt")
 
 # The accept files: the driver captures each commit's FULL 40-hex id (which it
-# cannot predict) and writes one id per line, the reference's ledger-accept shape.
-printf '%s\n' "$L10" > "$tmp/accept10"
-printf '%s\n' "$L11" > "$tmp/accept11"
+# cannot predict) and writes one line per commit in the host's ledger-accept
+# shape, "<full id> <date> <reason>" (P88). Before P88 these held the id
+# alone, the stage compared the whole line with the id, and the host's own
+# lines, which carry a date and a reason, never matched; the host's script
+# accepts nothing for an id without a reason behind it.
+printf '%s 2026-11-09 the fixture\n' "$L10" > "$tmp/accept10"
+printf '%s 2026-11-09 the fixture\n' "$L11" > "$tmp/accept11"
 
 # --- the driver's config (the host block names the ledger fields) -------------
 cat > "$tmp/cfg.json" <<EOF
 {"dir":"$tmp/dir",
 "modelKeyFile":"$tmp/dir/k","gitTokenFile":"$tmp/dir/t",
 "drive":{"branchPrefix":"drive/test-r","gitName":"Ledger Smoke","gitEmail":"$ADDR"},
-"host":{"pushHome":"$tmp","pushRepo":"$tmp/push.git","ledgerAddress":"$ADDR","ledgerAccept":"$tmp/accept10"}}
+"host":{"pushHome":"$tmp","pushRepo":"$tmp/push.git","ledgerAddress":"$ADDR","ledgerModels":["jlu/"],"ledgerAccept":"$tmp/accept10"}}
 EOF
 touch "$tmp/dir/k" "$tmp/dir/t"
 
@@ -611,10 +620,10 @@ fi
 
 # L8: priced model -> "<sha8> priced-model=anthropic/claude-x", rc 1.
 _ledrun l8
-if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L8") priced-model=$PRICED" "$tmp/lo"; then
-    t_ok "14: L8 priced model -> \"<sha8> priced-model=$PRICED\", rc 1"
+if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L8") model-not-allowed=$PRICED" "$tmp/lo"; then
+    t_ok "14: L8 priced model -> \"<sha8> model-not-allowed=$PRICED\", rc 1"
 else
-    _lfail 14 "expected \"<sha8> priced-model=$PRICED\" rc 1"
+    _lfail 14 "expected \"<sha8> model-not-allowed=$PRICED\" rc 1"
 fi
 
 # L9: empty range (BASE==HEAD) -> "ledger: 0 commit(s), 0 bad", rc 1 (N must be > 0).
@@ -625,22 +634,22 @@ else
     _lfail 15 "expected \"ledger: 0 commit(s), 0 bad\" rc 1"
 fi
 
-# L10: accept-listed, missing-trailers-only -> "<sha8> accepted: no-Jichi-Build no-Jichi-Model (L10)",
+# L10: accept-listed, missing-trailers-only -> "<sha8> accepted: no-Jichi-Build no-Jichi-Model (ledger-accept: 2026-11-09 the fixture)",
 # count excludes it (0 bad), rc 0.
 _ledrun l10 "$tmp/accept10"
-if [ "$_lrc" -eq 0 ] && grep -qF "$(printf '%.8s' "$L10") accepted: no-Jichi-Build no-Jichi-Model (L10)" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 0 bad" "$tmp/lo"; then
-    t_ok "16: L10 accept-listed missing-trailers-only -> \"<sha8> accepted: no-Jichi-Build no-Jichi-Model (L10)\", count 0 bad, rc 0"
+if [ "$_lrc" -eq 0 ] && grep -qF "$(printf '%.8s' "$L10") accepted: no-Jichi-Build no-Jichi-Model (ledger-accept: 2026-11-09 the fixture)" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 0 bad" "$tmp/lo"; then
+    t_ok "16: L10 accept-listed missing-trailers-only -> \"<sha8> accepted: no-Jichi-Build no-Jichi-Model (ledger-accept: 2026-11-09 the fixture)\", count 0 bad, rc 0"
 else
-    _lfail 16 "expected \"<sha8> accepted: no-Jichi-Build no-Jichi-Model (L10)\" + \"1 commit(s), 0 bad\" rc 0"
+    _lfail 16 "expected \"<sha8> accepted: no-Jichi-Build no-Jichi-Model (ledger-accept: 2026-11-09 the fixture)\" + \"1 commit(s), 0 bad\" rc 0"
 fi
 
 # L11: accept-listed but wrong ADDRESS (a non-trailer reason) -> stays bad:
 # "<sha8> author=other@example.com", rc 1.
 _ledrun l11 "$tmp/accept11"
-if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L11") author=$OTHER" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 1 bad" "$tmp/lo"; then
-    t_ok "17: L11 accept-listed wrong address -> stays bad \"<sha8> author=$OTHER\", \"1 commit(s), 1 bad\", rc 1"
+if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L11") author=$OTHER" "$tmp/lo" && grep -qF "(listed in ledger-accept, but only missing trailers can be accepted)" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 1 bad" "$tmp/lo"; then
+    t_ok "17: L11 accept-listed wrong address -> stays bad \"<sha8> author=$OTHER ... (listed in ledger-accept, but only missing trailers can be accepted)\", \"1 commit(s), 1 bad\", rc 1"
 else
-    _lfail 17 "expected \"<sha8> author=$OTHER\" (accepted does not exempt a non-trailer reason) + \"1 commit(s), 1 bad\" rc 1"
+    _lfail 17 "expected \"<sha8> author=$OTHER\" and the sentence \"(listed in ledger-accept, but only missing trailers can be accepted)\" + \"1 commit(s), 1 bad\" rc 1"
 fi
 
 # --- 18-31 (V1-V14): the verdict stage (M1187-b, the prepared second count) -----
@@ -821,12 +830,15 @@ else
 fi
 
 # L13: the same trailer with one changed path OUTSIDE docs/internal/
-# (docs/analysis/dd6.txt) -> STILL bad: the normal co-authored-by reason.
+# (docs/analysis/dd6.txt) -> STILL bad, with the normal reasons. Since P88
+# (the host's ledger.sh of 2026-11-27) Claude's line with the anthropic
+# address is not a bad line, so the reason is the missing jichi line:
+# no-Co-Authored-By. Before, it was co-authored-by=[<the value>].
 _ledrun l13
-if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L13") co-authored-by=[$SUP] no-Jichi-Build no-Jichi-Model" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 1 bad" "$tmp/lo"; then
-    t_ok "33: L13 DD6 trailer but one path outside docs/internal/ -> stays bad \"<sha8> co-authored-by=[$SUP] no-Jichi-Build no-Jichi-Model\", \"1 commit(s), 1 bad\", rc 1"
+if [ "$_lrc" -eq 1 ] && grep -qF "$(printf '%.8s' "$L13") no-Co-Authored-By no-Jichi-Build no-Jichi-Model" "$tmp/lo" && grep -qF "ledger: 1 commit(s), 1 bad" "$tmp/lo"; then
+    t_ok "33: L13 DD6 trailer but one path outside docs/internal/ -> stays bad \"<sha8> no-Co-Authored-By no-Jichi-Build no-Jichi-Model\", \"1 commit(s), 1 bad\", rc 1"
 else
-    _lfail 33 "expected \"<sha8> co-authored-by=[$SUP] no-Jichi-Build no-Jichi-Model\" + \"1 commit(s), 1 bad\" rc 1 (the accept arm must not over-fire)"
+    _lfail 33 "expected \"<sha8> no-Co-Authored-By no-Jichi-Build no-Jichi-Model\" + \"1 commit(s), 1 bad\" rc 1 (the accept arm must not over-fire)"
 fi
 
 # --- 34-44 (S1-S11): the sweep stage (M1154 T5, wave 2) -----------------------
@@ -1379,7 +1391,7 @@ _gcm() {
     git -C "$tmp/gc" rev-parse HEAD
 }
 mkdir -p "$tmp/gc/tests/smoke"
-printf '#!/bin/sh\n"$BIN" --version\n' > "$tmp/gc/tests/smoke/gcbin_lint.sh"
+printf '#!/bin/sh\n'"'"'%s'"'"' --version\n' "$HBIN" > "$tmp/gc/tests/smoke/gcbin_lint.sh"
 printf 'f0\n' > "$tmp/gc/f"
 git -C "$tmp/gc" add -A
 G0=$(_gcm "$ADDR" "$ADDR" "G0" "$GOODCO" 01)
@@ -1404,7 +1416,7 @@ git clone -q --bare "$tmp/gc" "$tmp/gpush.git"
 git -C "$tmp/gpush.git" update-ref refs/remotes/origin/master "$G1c"
 cat > "$tmp/gcfg.json" <<EOF
 {"dir":"$tmp/gdir","modelKeyFile":"$tmp/gdir/k","gitTokenFile":"$tmp/gdir/t",
-"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh"}}
+"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","ledgerModels":["jlu/"],"gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh"}}
 EOF
 sed 's/,"gateRun":"[^"]*"//' "$tmp/gcfg.json" > "$tmp/gcfg2.json"
 sed 's/"ledgerAddress":"[^"]*",//' "$tmp/gcfg.json" > "$tmp/gcfg3.json"
@@ -1420,7 +1432,7 @@ sed 's/"ledgerAddress":"[^"]*",//' "$tmp/gcfg.json" > "$tmp/gcfg3.json"
 cat > "$tmp/gcfga.json" <<EOF
 {"dir":"$tmp/gdir","modelKeyFile":"$tmp/gdir/k","gitTokenFile":"$tmp/gdir/t",
 "drive":{"landingPolicy":"auto"},
-"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh"}}
+"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","ledgerModels":["jlu/"],"gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh"}}
 EOF
 touch "$tmp/gdir/k" "$tmp/gdir/t"
 # G15's ci-fail stub (M1159 D12): the failing lines, rc 0, NO `ci: OK`.
@@ -1527,9 +1539,9 @@ _grun() {
     _gout=$(cat "$tmp/g.out" 2>/dev/null)
     _gerr=$(tr '\n' '|' < "$tmp/g.err" | head_bytes 240)
 }
-# _gnote SHA8 : the notify's inbox note body (newest if several: cells that
-# re-run a sha8 clean the inbox between runs).
-_gnote() { _gf=$(ls -1 "$tmp/gdir/inbox/"*-gate-"$1".md 2>/dev/null | tail -1); [ -n "$_gf" ] && cat "$_gf" 2>/dev/null; :; }
+# _gnote SHA8 [inbox_dir] : the notify's inbox note body (newest if several: cells that
+# re-run a sha8 clean the inbox between runs). inbox_dir defaults to $tmp/gdir.
+_gnote() { _gdir="$tmp/gdir"; [ -n "$2" ] && _gdir="$2"; _gf=$(ls -1 "$_gdir/inbox/"*-gate-"$1".md 2>/dev/null | tail -1); [ -n "$_gf" ] && cat "$_gf" 2>/dev/null; :; }
 # _gcleaninbox SHA8 : drop the inbox notes for SHA8 (a cell re-running it).
 _gcleaninbox() { rm -f "$tmp/gdir/inbox/"*-gate-"$1".md 2>/dev/null; :; }
 # _gstateline FILE N SHA8 WORD : line N is "<sha8> <word> <ts>" (ts the
@@ -1853,6 +1865,10 @@ else
     t_fail "83: G16 expected rc 0 + invalid-ci state + the INVALID (ci) note (got rc=$_grc; note: $(printf '%s' "$_gg16note" | tr '\n' ' ' | head_bytes 200))"
 fi
 
+# M1214 step 1 (C4): the reference's summary tail (redfirst.sh line 59),
+# verbatim -- every re-pinned summary gains the invalid/docs/not-replayed
+# counters (all zero in the cells that carry it).
+_rsf=", 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)"
 # --- 82 (G17): the G12 run's run.log: the say lines present (timestamp-
 # prefixed; the cell greps the text half).
 _gg17rl="$tmp/gh/$G2c_8/run.log"
@@ -1861,10 +1877,10 @@ if [ -f "$_gg17rl" ] \
     && grep -qF "sweep: start" "$_gg17rl" \
     && grep -qF "ledger: 1 commit(s), 0 bad" "$_gg17rl" \
     && grep -qF "sweep: green" "$_gg17rl" \
-    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip" "$_gg17rl" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip$_rsf" "$_gg17rl" \
     && grep -qF "ci: rc=0 ci: OK" "$_gg17rl" \
     && grep -qF "VERDICT green, LANDED: master is $G2c_8" "$_gg17rl"; then
-    t_ok "84: G17 the G12 run.log carries the say lines (timestamp-prefixed): \"gate: BATCH B at <G2c-full>; master <G1c-full>\", \"sweep: start\", \"ledger: 1 commit(s), 0 bad\", \"sweep: green\", \"redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip\", \"ci: rc=0 ci: OK\", \"VERDICT green, LANDED: master is $G2c_8\""
+    t_ok "84: G17 the G12 run.log carries the say lines (timestamp-prefixed): \"gate: BATCH B at <G2c-full>; master <G1c-full>\", \"sweep: start\", \"ledger: 1 commit(s), 0 bad\", \"sweep: green\", \"redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)\", \"ci: rc=0 ci: OK\", \"VERDICT green, LANDED: master is $G2c_8\""
 else
     t_fail "84: G17 the G12 run.log is missing a say line (run.log: $( [ -f "$_gg17rl" ] && tr '\n' '|' < "$_gg17rl" | head_bytes 240 || echo ABSENT ))"
 fi
@@ -1961,14 +1977,16 @@ fi
 # in green-land-refused rc 1. M1202 wave 2b: D2's default would hold this
 # cell; the cell names auto to reach the land step (here: the
 # green-land-refused terminal).
-printf '%s\n' "$G3bad" > "$tmp/gaccept"
+# The host's accept shape, "<full id> <date> <reason>" (P88): the id alone
+# accepts nothing, in the host's script and since P88 here.
+printf '%s 2026-11-09 the fixture\n' "$G3bad" > "$tmp/gaccept"
 _gg24s="$tmp/gstate24"
 _grun "$tmp/gcfga.json" "$G3bad_8" B --state "$_gg24s" _gflags --ci-run "$tmp/gstubcigreen" --ci-log-dir "$tmp/gh/ci" --ledger-accept "$tmp/gaccept"
 _gg24rl="$tmp/gh/$G3bad_8/run.log"
 _gg24note=$(_gnote "$G3bad_8")
 if [ "$_grc" -eq 1 ] \
     && grep -qF "ledger: 1 commit(s), 0 bad" "$_gg24rl" \
-    && grep -qE "$G3bad_8 accepted: no-Co-Authored-By no-Jichi-Build no-Jichi-Model \(G3bad\)" "$tmp/gh/$G3bad_8/ledger.txt" \
+    && grep -qE "$G3bad_8 accepted: no-Co-Authored-By no-Jichi-Build no-Jichi-Model \(ledger-accept: 2026-11-09 the fixture\)" "$tmp/gh/$G3bad_8/ledger.txt" \
     && _gstateok "$_gg24s" "${G3bad_8}:gated" "${G3bad_8}:green-land-refused" \
     && printf '%s\n' "$_gg24note" | grep -qF "but no land step is named"; then
     t_ok "91: G24 --ledger-accept (G3bad's full id) -> the run PROCEEDS past the ledger: say \"ledger: 1 commit(s), 0 bad\" (N=1, corrected), the ledger.txt \"accepted: ...\" line, and (no landRun) ends in green-land-refused rc 1 (the accept path end to end, b2's CHANGED)"
@@ -2068,7 +2086,7 @@ if [ "$_grc" -eq 1 ] \
     && _gstateok "$tmp/gstate94" "${G2c_8}:gated" "${G2c_8}:red-ci" \
     && grep -qF "ci: rc=3 no 'ci: OK' line" "$_gg94rl" \
     && printf '%s\n' "$_gg94note" | grep -qF "RED (ci) on BATCH B READY at $G2c_8. make ci rc=3. ${_gg94join} Log on the host: $tmp/gh94/ci/ci-$G2c_8.log.${_gg94tail}"; then
-    t_ok "96: G15r the ci RUN rc (the failing stub `exit 3`s, the stage COMPLETES rc 0) -> rc 1; state {gated, red-ci}; the say \"ci: rc=3 no 'ci: OK' line\" AND the note \"make ci rc=3. ...\" (the RUN rc, not the STAGE rc 0)"
+    t_ok "96: G15r the ci RUN rc (the failing stub \`exit 3\`s, the stage COMPLETES rc 0) -> rc 1; state {gated, red-ci}; the say \"ci: rc=3 no 'ci: OK' line\" AND the note \"make ci rc=3. ...\" (the RUN rc, not the STAGE rc 0)"
 else
     t_fail "96: G15r expected rc 1 + red-ci + the say \"ci: rc=3 no 'ci: OK' line\" + the note \"make ci rc=3. ...\" (got rc=$_grc; run.log ci say: $(grep -F 'ci: rc=' "$_gg94rl" 2>/dev/null | head_bytes 120); note: $(printf '%s' "$_gg94note" | tr '\n' ' ' | head_bytes 200))"
 fi
@@ -2089,7 +2107,7 @@ if [ "$_grc" -eq 1 ] \
     && [ ! -e "$_gg95l" ] \
     && grep -qF "ci: rc=3 ci: OK" "$_gg95rl" \
     && printf '%s\n' "$_gg95note" | grep -qF "RED (ci) on BATCH B READY at $G2c_8. make ci rc=3.  Log on the host: $tmp/gh95/ci/ci-$G2c_8.log.${_gg95tail}"; then
-    t_ok "97: G15v the ci RUN rc in the VERDICT (SV:1438.1; the stub prints `ci: OK` AND `exit 3`s) -> RED (ci), NOT landed (no land call); the say \"ci: rc=3 ci: OK\" AND the note \"make ci rc=3. ...\" (the reference reds on `cr -ne 0 || -z okl`)"
+    t_ok "97: G15v the ci RUN rc in the VERDICT (SV:1438.1; the stub prints \`ci: OK\` AND \`exit 3\`s) -> RED (ci), NOT landed (no land call); the say \"ci: rc=3 ci: OK\" AND the note \"make ci rc=3. ...\" (the reference reds on \`cr -ne 0 || -z okl\`)"
 else
     t_fail "97: G15v expected RED (ci) + no land call + the say \"ci: rc=3 ci: OK\" + the note \"make ci rc=3. ...\" (got rc=$_grc; state: $( [ -f "$tmp/gstate95" ] && tr '\n' '|' < "$tmp/gstate95" | head_bytes 120 || echo ABSENT ); land-argv-present=$([ -e "$_gg95l" ] && echo yes || echo no ); run.log ci say: $(grep -F 'ci: rc=' "$_gg95rl" 2>/dev/null | head_bytes 120); note: $(printf '%s' "$_gg95note" | tr '\n' ' ' | head_bytes 200))"
 fi
@@ -2153,7 +2171,11 @@ R8c=$(_rcm "add notok driver")
 # R8a: the UNSTUBBED cell's Makefile fixture (non-red-first: the Makefile at
 # root is "other"). Committed in its own step so it is present at R8b's
 # checkout when the real build form runs.
-printf 'jichi:\n\t@true\n\nsmoke-tools:\n\t@true\n' > "$RREPO/Makefile"
+# The jichi target leaves an EXECUTABLE jichi file (the stand-in must behave
+# like the real peer, which leaves a jichi binary after `make jichi`; the C5a
+# check is `[ -x ]`, so a bare-touched 0644 file would fire INVALID for R8b,
+# which cell 65 does not expect -- it expects the RED driver line).
+printf 'jichi:\n\ttouch jichi && chmod +x jichi\n\nsmoke-tools:\n\t@true\n' > "$RREPO/Makefile"
 git -C "$RREPO" add Makefile
 R8a=$(_rcm "add Makefile fixture")
 # R8b: the UNSTUBBED cell's driver (red-first: only gd_make.sh changed; the
@@ -2166,6 +2188,87 @@ R8a=$(_rcm "add Makefile fixture")
 printf '#!/bin/sh\nprintf "TMPDIR=%%s\\n" "$TMPDIR"; printf "not ok 1 - the red line\\n"; exit 1\n' > "$RREPO/tests/smoke/gd_make.sh"
 git -C "$RREPO" add tests/smoke/gd_make.sh
 R8b=$(_rcm "add make driver")
+# R10 (M1214): a CLAIMED outside commit, ONE non-doc file -> NOT REPLAYED.
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdnr.sh"
+printf 'int nr1;\n' > "$RREPO/src/x2.c"
+git -C "$RREPO" add tests/smoke/gdnr.sh src/x2.c
+R10=$(_rcm "add driver gdnr (RED)")
+# R11 (M1214): a CLAIMED outside commit, TWO non-doc files -> NOT REPLAYED
+# with the `+1` file-count form (no-1).
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdnr2.sh"
+printf 'int nr2;\n' > "$RREPO/src/y.c"
+printf 'int nr3;\n' > "$RREPO/src/z.c"
+git -C "$RREPO" add tests/smoke/gdnr2.sh src/y.c src/z.c
+R11=$(_rcm "add driver gdnr2 (RED)")
+# R12 (M1214): a CLAIMED outside commit, FOUR files, ALL .md docs -> WITH DOCS
+# (the ` ...` arm over 3), then replayed (the gdw driver goes GREEN).
+mkdir -p "$RREPO/docs/i18n/ja"
+printf '#!/bin/sh\necho ok\n' > "$RREPO/tests/smoke/gdw.sh"
+printf 'docs\n' > "$RREPO/docs/i18n/ja/VOCABULARY.md"
+printf 'docs\n' > "$RREPO/CONTRIBUTING.md"
+printf 'docs\n' > "$RREPO/docs/TUTORIAL_BEGINNER.md"
+printf 'docs\n' > "$RREPO/docs/VOCABULARY.md"
+git -C "$RREPO" add tests/smoke/gdw.sh docs/i18n/ja/VOCABULARY.md CONTRIBUTING.md docs/TUTORIAL_BEGINNER.md docs/VOCABULARY.md
+R12=$(_rcm "add driver gdw (RED)")
+# R13 (M1214): a PROSE-CLAIM test-only commit (`the RED gdprose driver`,
+# pattern 5: RED + one middle word + the terminal driver). The driver line
+# must be present (a regression guard for the pure test-only path).
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdprose.sh"
+git -C "$RREPO" add tests/smoke/gdprose.sh
+R13=$(_rcm "the RED gdprose driver")
+# R13b (M1214): an OUTSIDE commit whose subject has NO claim -> SILENT skip
+# (no line, not in any counter).
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdprose2.sh"
+printf 'int r13b;\n' > "$RREPO/src/p.c"
+git -C "$RREPO" add tests/smoke/gdprose2.sh src/p.c
+R13b=$(_rcm "add driver gdprose2")
+# R14 (M1214): FOUR outside commits with REJECTED claim neighbours (none
+# matches any of the five subject patterns) -> each a SILENT skip.
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdn1.sh"
+printf 'int rn1;\n' > "$RREPO/src/n1.c"
+git -C "$RREPO" add tests/smoke/gdn1.sh src/n1.c
+R14a=$(_rcm "gate-RED add")
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdn2.sh"
+printf 'int rn2;\n' > "$RREPO/src/n2.c"
+git -C "$RREPO" add tests/smoke/gdn2.sh src/n2.c
+R14b=$(_rcm "RED lines add")
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdn3.sh"
+printf 'int rn3;\n' > "$RREPO/src/n3.c"
+git -C "$RREPO" add tests/smoke/gdn3.sh src/n3.c
+R14c=$(_rcm "RED half add")
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdn4.sh"
+printf 'int rn4;\n' > "$RREPO/src/n4.c"
+git -C "$RREPO" add tests/smoke/gdn4.sh src/n4.c
+R14d=$(_rcm "RED only once add")
+# R15 (M1214): a CLAIMED test-only commit whose driver NEVER RAN (the stub
+# build is ok; the gdi driver prints `the harness binary is not built`,
+# rc 1) -> INVALID (the fixture never ran: is not built), not RED.
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdi.sh"
+git -C "$RREPO" add tests/smoke/gdi.sh
+R15=$(_rcm "add driver gdi (RED)")
+# R16 (M1214): the NOT-FOUND arm of the same rule (the gdf driver prints
+# `sh: jichi-harness: not found`, rc 127) -> INVALID (the fixture never ran:
+# jichi-harness: not found).
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdf.sh"
+git -C "$RREPO" add tests/smoke/gdf.sh
+R16=$(_rcm "add driver gdf (RED)")
+# R17a (M1214-s4): a CLAIMED outside commit by the ZERO-middle-word prose
+# form (`RED driver gdnr3`, pattern 5: the terminal driver immediately after
+# `RED `) with ONE non-doc file -> NOT REPLAYED. The stub's default arm exits
+# 0 silent, so if the claim were skipped the driver line would be absent.
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdnr3.sh"
+printf 'int w1;\n' > "$RREPO/src/w1.c"
+git -C "$RREPO" add tests/smoke/gdnr3.sh src/w1.c
+R17a=$(_rcm "RED driver gdnr3")
+# R17b (M1214-s4): the ONE-middle-word prose form (`the RED gdnr4 driver`)
+# with TWO non-doc files -> NOT REPLAYED with the `+1` form. Together with
+# R17a in one range, the summary's nlist carries TWO entries: the ONE-SPACE
+# join byte (s4-C4).
+printf '#!/bin/sh\necho stub\n' > "$RREPO/tests/smoke/gdnr4.sh"
+printf 'int w2;\n' > "$RREPO/src/w2.c"
+printf 'int w3;\n' > "$RREPO/src/w3.c"
+git -C "$RREPO" add tests/smoke/gdnr4.sh src/w2.c src/w3.c
+R17b=$(_rcm "the RED gdnr4 driver")
 # The bare ref.git (origin/master at R0).
 git clone -q --bare "$RREPO" "$tmp/ref.git"
 git -C "$tmp/ref.git" update-ref refs/remotes/origin/master "$R0"
@@ -2173,6 +2276,13 @@ R0_8=$(printf '%.8s' "$R0"); R1_8=$(printf '%.8s' "$R1")
 R2_8=$(printf '%.8s' "$R2"); R3_8=$(printf '%.8s' "$R3")
 R5_8=$(printf '%.8s' "$R5"); R6_8=$(printf '%.8s' "$R6"); R8_8=$(printf '%.8s' "$R8c")
 R8b_8=$(printf '%.8s' "$R8b"); R7_8=$(printf '%.8s' "$R7")
+R10_8=$(printf '%.8s' "$R10"); R11_8=$(printf '%.8s' "$R11")
+R12_8=$(printf '%.8s' "$R12"); R13_8=$(printf '%.8s' "$R13")
+R13b_8=$(printf '%.8s' "$R13b"); R14d_8=$(printf '%.8s' "$R14d")
+R14a_8=$(printf '%.8s' "$R14a"); R14b_8=$(printf '%.8s' "$R14b")
+R14c_8=$(printf '%.8s' "$R14c"); R15_8=$(printf '%.8s' "$R15")
+R16_8=$(printf '%.8s' "$R16")
+R17a_8=$(printf '%.8s' "$R17a"); R17b_8=$(printf '%.8s' "$R17b")
 # The redfirst per-check stubs: the flag value is `sh $tmp/stubX.sh <d> <o>
 # <b>` (the brief's 5-token surface). The stage does the redirection (the
 # child's stdout goes to the per-check file); the stub PRINTS to stdout. The
@@ -2185,9 +2295,30 @@ R8b_8=$(printf '%.8s' "$R8b"); R7_8=$(printf '%.8s' "$R7")
   printf '%s\n' '  gd) printf "ok 1 - one\\n"; exit 0;;'
   printf '%s\n' '  gk) printf "1..0 # skip\\n"; exit 0;;'
   printf '%s\n' '  gd_notok) printf "ok 1 - one\\nnot ok 2 - two\\n"; exit 0;;'
+  printf '%s\n' '  gdw) printf "ok 1\\n"; exit 0;;'
   printf '%s\n' '  *) exit 0;; esac'
 } > "$tmp/stubR.sh"
 chmod +x "$tmp/stubR.sh"
+# The R15 stub (M1214, C5b): the build exits 0 silent; the gdi driver never
+# ran its fixture -- it prints the is-not-built phrase and exits 1 (zero ^ok
+# lines).
+{ printf '#!/bin/sh\n'
+  printf '%s\n' 'if [ -z "$1" ]; then exit 0; fi   # the build (R15)'
+  printf '%s\n' 'case $3 in'
+  printf '%s\n' '  gdi) printf "the harness binary is not built\\n"; exit 1;;'
+  printf '%s\n' '  *) exit 0;; esac'
+} > "$tmp/stubR15.sh"
+chmod +x "$tmp/stubR15.sh"
+# The R16 stub (M1214, C5b): the build exits 0 silent; the gdf driver never
+# ran its fixture -- it prints the not-found phrase and exits 127 (zero ^ok
+# lines).
+{ printf '#!/bin/sh\n'
+  printf '%s\n' 'if [ -z "$1" ]; then exit 0; fi   # the build (R16)'
+  printf '%s\n' 'case $3 in'
+  printf '%s\n' '  gdf) printf "sh: jichi-harness: not found\\n"; exit 127;;'
+  printf '%s\n' '  *) exit 0;; esac'
+} > "$tmp/stubR16.sh"
+chmod +x "$tmp/stubR16.sh"
 # The R4 stub: the build PASSES, the gd driver exits 1 printing NOTHING
 # (RED by rc, 0 ok, 0 not ok -- the brief's R4 shape).
 { printf '#!/bin/sh\n'
@@ -2250,7 +2381,7 @@ _rrun "$R0_8" "$R1_8" "$tmp/rw1" "$tmp/r1out" "$tmp/r1rec" \
     "sh $tmp/stubR.sh <d> <o> <b>" ""
 if [ "$_rrc" -eq 0 ] \
     && grep -qF "${R1_8} GREEN driver gd (rc=0, 1 ok, 0 not ok) -- add driver gd" "$_rout" \
-    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 1 green, 0 skip" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 1 green, 0 skip$_rsf" "$_rout" \
     && [ "$(tail -1 "$_rout")" = "records: $tmp/r1rec" ]; then
     t_ok "58: R1 the selection + the GREEN driver (R0..R1): the <R1-8> GREEN line, no src/lib/docs line, summary 1/0/1/0, records line, rc 0"
 else
@@ -2263,7 +2394,7 @@ _rrun "$R0_8" "$R2_8" "$tmp/rw2" "$tmp/r2out" "$tmp/r2rec" \
 if [ "$_rrc" -eq 0 ] \
     && grep -qF "${R1_8} GREEN driver gd (rc=0, 1 ok, 0 not ok) -- add driver gd" "$_rout" \
     && grep -qF "${R2_8} RED unit suite (2 checks, 1 failures; changed: tests/test_gu.c ) -- add unit gu" "$_rout" \
-    && grep -qF "redfirst: 2 red-first commit(s), 1 red, 1 green, 0 skip" "$_rout"; then
+    && grep -qF "redfirst: 2 red-first commit(s), 1 red, 1 green, 0 skip$_rsf" "$_rout"; then
     t_ok "59: R2 the unit RED + the driver GREEN (R0..R2): the R1 GREEN line, the R2 RED unit line, summary 2/1/1/0, rc 0"
 else
     t_fail "59: R2 the R0..R2 driver-GREEN + unit-RED record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
@@ -2273,7 +2404,7 @@ _rrun "$R0_8" "$R3_8" "$tmp/rw3" "$tmp/r3out" "$tmp/r3rec" \
     "sh $tmp/stubR.sh <d> <o> <b>" ""
 if [ "$_rrc" -eq 0 ] \
     && grep -qF "${R3_8} SKIP driver gk (rc=0, 0 ok, 0 not ok) -- add skip driver" "$_rout" \
-    && grep -qF "redfirst: 3 red-first commit(s), 1 red, 1 green, 1 skip" "$_rout"; then
+    && grep -qF "redfirst: 3 red-first commit(s), 1 red, 1 green, 1 skip$_rsf" "$_rout"; then
     t_ok "60: R3 the SKIP (R0..R3): the <R3-8> SKIP line, summary 3/1/1/1 (R2's unit red, R1 green, R3 skip), rc 0"
 else
     t_fail "60: R3 the R0..R3 SKIP record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
@@ -2307,7 +2438,7 @@ _rrun "$R5_8" "$R6_8" "$tmp/rw6" "$tmp/r6out" "$tmp/r6rec" \
 if [ "$_rrc" -eq 0 ] \
     && grep -qF "${R6_8} BUILD FAILED at the red-first commit (retouch driver): see $tmp/r6out/${R6_8}-build.log" "$_rout" \
     && ! grep -qF "${R6_8} driver gd_red" "$_rout" \
-    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 0 green, 0 skip" "$_rout"; then
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 0 green, 0 skip$_rsf" "$_rout"; then
     t_ok "63: R6 the BUILD FAILED (R5..R6): the <R6-8> BUILD FAILED line (naming the build.log), no R6 driver line, summary 1/0/0/0 (R6 in n), rc 0"
 else
     t_fail "63: R6 the R0..R6 BUILD FAILED record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
@@ -2315,7 +2446,7 @@ fi
 # R7 (62): the empty range (R0..R0) -> only the 0-summary + the records line.
 _rrun "$R0_8" "$R0_8" "$tmp/rw7" "$tmp/r7out" "$tmp/r7rec" "" ""
 if [ "$_rrc" -eq 0 ] \
-    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip$_rsf" "$_rout" \
     && [ "$(tail -1 "$_rout")" = "records: $tmp/r7rec" ]; then
     t_ok "64: R7 the empty range (R0..R0): only the 0-summary + the records line, rc 0"
 else
@@ -2331,7 +2462,7 @@ _rrun "$R8_8" "$R8b_8" "$tmp/rw8" "$tmp/r8out" "$tmp/r8rec" "" ""
 # the real (unstubbed) per-check child received TMPDIR=<work>/tmp.
 if [ "$_rrc" -eq 0 ] \
     && grep -qF "${R8b_8} RED driver gd_make (rc=1, 0 ok, 1 not ok) -- add make driver" "$_rout" \
-    && grep -qF "redfirst: 1 red-first commit(s), 1 red, 0 green, 0 skip" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 1 red, 0 green, 0 skip$_rsf" "$_rout" \
     && [ "$(tail -1 "$_rout")" = "records: $tmp/r8rec" ] \
     && grep -qF "TMPDIR=$tmp/rw8/tmp" "$tmp/r8out/${R8b_8}-gd_make.txt"; then
     t_ok "65: R8 the UNSTUBBED cell (R8c..R8b): the real build + driver forms (the two-target Makefile) -> the <R8b-8> RED driver gd_make line (the not-ok count in no), summary 1/1/0/0, records line, rc 0, AND the driver child saw TMPDIR=$tmp/rw8/tmp (the M1 env pin)"
@@ -2351,6 +2482,132 @@ if [ "$_r9a" -eq 2 ] && grep -qF "needs <BASE> and <HEAD>" "$tmp/r9a.err" \
     t_ok "66: R9 usage: --stage redfirst with ONE positional -> exit 2 naming <BASE> and <HEAD>; a non-hex BASE -> exit 2"
 else
     t_fail "66: R9 the redfirst usage refusals (got rc=$_r9a / rc=$_r9b: $(tr '\n' '|' < "$tmp/r9a.err" | head_bytes 80) || $(tr '\n' '|' < "$tmp/r9b.err" | head_bytes 80))"
+fi
+# R10 (67): NOT REPLAYED (M1214 C1+C2): a CLAIMED commit with ONE non-doc
+# outside file (src/x2.c) -> the C2 line, nn=1, the nlist entry `(src/x2.c)`
+# (no +K for no=1), NO gdnr driver line, summary n=0.
+_rrun "${R8b_8}" "${R10_8}" "$tmp/rw10" "$tmp/r10out" "$tmp/r10rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R10_8} NOT REPLAYED: the subject claims red-first, but the commit also changes 1 file(s) outside tests/, docs/internal/ and the .md docs (src/x2.c) -- add driver gdnr (RED)" "$_rout" \
+    && ! grep -qF "${R10_8} driver gdnr" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 1 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs): ${R10_8} (src/x2.c)" "$_rout"; then
+    t_ok "67: R10 NOT REPLAYED (R8b..R10): the <R10-8> NOT REPLAYED line (no=1, (src/x2.c), no +K), NO gdnr driver line, summary 0/0/0/0 + not replayed: 1 ...: <R10-8> (src/x2.c), rc 0"
+else
+    t_fail "67: R10 the R8b..R10 NOT REPLAYED record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R11 (68): NOT REPLAYED +K (M1214 C2): TWO non-doc outside files (src/y.c,
+# src/z.c) -> `changes 2 file(s)`, the line lists both, the nlist entry uses
+# the FILE-count form `<R11-8> (src/y.c +1)` (+K = no-1, NOT diff insertions).
+_rrun "${R10_8}" "${R11_8}" "$tmp/rw11" "$tmp/r11out" "$tmp/r11rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R11_8} NOT REPLAYED: the subject claims red-first, but the commit also changes 2 file(s) outside tests/, docs/internal/ and the .md docs (src/y.c src/z.c) -- add driver gdnr2 (RED)" "$_rout" \
+    && ! grep -qF "${R11_8} driver gdnr2" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 1 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs): ${R11_8} (src/y.c +1)" "$_rout"; then
+    t_ok "68: R11 NOT REPLAYED +K (R10..R11): the <R11-8> NOT REPLAYED line (no=2, both src files, nlist (src/y.c +1)), NO gdnr2 driver line, summary 0/0/0/0 + not replayed: 1 ...: <R11-8> (src/y.c +1), rc 0"
+else
+    t_fail "68: R11 the R10..R11 NOT REPLAYED +K record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R12 (69): WITH DOCS (M1214 C3, the ` ...` arm): FOUR .md outside files ->
+# the C3 line (first 3 listed + ` ...`), nd=1, dlist `<R12-8>`, then REPLAYED
+# (the stub gdw driver goes GREEN, n=1).
+_rrun "${R11_8}" "${R12_8}" "$tmp/rw12" "$tmp/r12out" "$tmp/r12rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R12_8} WITH DOCS: replayed as red-first; besides its tests it changes only .md docs (CONTRIBUTING.md docs/TUTORIAL_BEGINNER.md docs/VOCABULARY.md ...) -- add driver gdw (RED)" "$_rout" \
+    && grep -qF "${R12_8} GREEN driver gdw (rc=0, 1 ok, 0 not ok) -- add driver gdw (RED)" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 1 green, 0 skip, 0 invalid; with docs beside the tests: 1: ${R12_8}; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout"; then
+    t_ok "69: R12 WITH DOCS the ... arm (R11..R12): the <R12-8> WITH DOCS line (4 outside, first 3 + ...), the <R12-8> GREEN driver gdw line (REPLAYED), summary 1/0/1/0 + with docs beside the tests: 1: <R12-8> + not replayed: 0 ..., rc 0"
+else
+    t_fail "69: R12 the R11..R12 WITH DOCS record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R13 (70): the PROSE-CLAIM test-only commit (M1214 C1 pattern 5): the driver
+# line is PRESENT (the pure test-only path is untouched by the claim gate).
+# The stub's default arm exits 0 silent -> the line reads (rc=0, 0 ok,
+# 0 not ok) GREEN.
+_rrun "${R12_8}" "${R13_8}" "$tmp/rw13" "$tmp/r13out" "$tmp/r13rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R13_8} GREEN driver gdprose (rc=0, 0 ok, 0 not ok) -- the RED gdprose driver" "$_rout" \
+    && ! grep -qF "${R13_8} NOT REPLAYED" "$_rout" \
+    && ! grep -qF "${R13_8} WITH DOCS" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 1 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout"; then
+    t_ok "70: R13 the prose-claim test-only (R12..R13): the <R13-8> GREEN driver gdprose line is PRESENT (no NOT REPLAYED, no WITH DOCS), summary 1/0/1/0 + the 0-tails, rc 0"
+else
+    t_fail "70: R13 the R12..R13 prose-claim record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R13b (71): an outside commit whose subject carries NO claim (M1214 C1) ->
+# SILENT skip: NO line for the commit, all-zero summary for its range.
+_rrun "${R13_8}" "${R13b_8}" "$tmp/rw13b" "$tmp/r13bout" "$tmp/r13brec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && ! grep -qF "${R13b_8}" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout"; then
+    t_ok "71: R13b the claim-less outside SILENT (R13..R13b): NO line for the <R13b-8> commit, all-zero summary + the 0-tails, rc 0"
+else
+    t_fail "71: R13b the R13..R13b silent-skip record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R14 (72): FOUR rejected-claim-neighbour outside commits (M1214 C1: `gate-RED
+# add`, `RED lines add`, `RED half add`, `RED only once add` match NO pattern)
+# -> each a SILENT skip: NO line for any, all-zero summary.
+_rrun "${R13b_8}" "${R14d_8}" "$tmp/rw14" "$tmp/r14out" "$tmp/r14rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && ! grep -qF "${R14a_8}" "$_rout" \
+    && ! grep -qF "${R14b_8}" "$_rout" \
+    && ! grep -qF "${R14c_8}" "$_rout" \
+    && ! grep -qF "${R14d_8}" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout"; then
+    t_ok "72: R14 the rejected neighbours (R13b..R14d): gate-RED / RED lines / RED half / RED only once are NOT claims -> NO line for any of the four commits, all-zero summary + the 0-tails, rc 0"
+else
+    t_fail "72: R14 the R13b..R14d rejected-neighbour record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R15 (73): INVALID, the driver arm is-not-built (M1214 C5b): the stub build
+# exits 0 silent; the gdi driver prints `the harness binary is not built`,
+# rc 1, zero ^ok -> INVALID (the fixture never ran: is not built), ni=1, NO red.
+_rrun "${R14d_8}" "${R15_8}" "$tmp/rw15" "$tmp/r15out" "$tmp/r15rec" \
+    "sh $tmp/stubR15.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R15_8} INVALID (the fixture never ran: is not built) driver gdi (rc=1, 0 ok, 0 not ok) -- add driver gdi (RED)" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 0 green, 0 skip, 1 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout" \
+    && ! grep -qF "${R15_8} RED driver gdi" "$_rout"; then
+    t_ok "73: R15 INVALID is-not-built (R14d..R15): the <R15-8> INVALID (the fixture never ran: is not built) driver gdi line (rc=1, 0 ok, 0 not ok), summary 1/0/0/0 + 1 invalid, NO red, rc 0"
+else
+    t_fail "73: R15 the R14d..R15 INVALID is-not-built record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R16 (74): INVALID, the driver arm not-found (M1214 C5b): the gdf driver
+# prints `sh: jichi-harness: not found`, rc 127, zero ^ok -> INVALID (the
+# fixture never ran: jichi-harness: not found), ni=1, NO red.
+_rrun "${R15_8}" "${R16_8}" "$tmp/rw16" "$tmp/r16out" "$tmp/r16rec" \
+    "sh $tmp/stubR16.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R16_8} INVALID (the fixture never ran: jichi-harness: not found) driver gdf (rc=127, 0 ok, 0 not ok) -- add driver gdf (RED)" "$_rout" \
+    && grep -qF "redfirst: 1 red-first commit(s), 0 red, 0 green, 0 skip, 1 invalid; with docs beside the tests: 0; not replayed: 0 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs)" "$_rout" \
+    && ! grep -qF "${R16_8} RED driver gdf" "$_rout"; then
+    t_ok "74: R16 INVALID not-found (R15..R16): the <R16-8> INVALID (the fixture never ran: jichi-harness: not found) driver gdf line (rc=127, 0 ok, 0 not ok), summary 1/0/0/0 + 1 invalid, NO red, rc 0"
+else
+    t_fail "74: R16 the R15..R16 INVALID not-found record (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 240))"
+fi
+# R17 (131, M1214-s4): TWO claimed NOT REPLAYED commits in ONE range (R16..
+# R17b: R17a the ZERO-middle-word claim `RED driver gdnr3`, R17b the
+# ONE-middle-word claim `the RED gdnr4 driver`) -> two NOT REPLAYED lines,
+# n=0, and the summary's nlist carries BOTH entries with ONE space between
+# them: `... not replayed: 2 claimed red-first (...): <R17a-8> (src/w1.c)
+# <R17b-8> (src/w2.c +1)`. Red on the current port for BOTH reasons: R17a is
+# under-claimed (skipped -> `not replayed: 1` with no R17a line) and the
+# multi-entry join glues (`(src/w1.c)<R17b-8>` without the space).
+_rrun "${R16_8}" "${R17b_8}" "$tmp/rw17" "$tmp/r17out" "$tmp/r17rec" \
+    "sh $tmp/stubR.sh <d> <o> <b>" ""
+if [ "$_rrc" -eq 0 ] \
+    && grep -qF "${R17a_8} NOT REPLAYED: the subject claims red-first, but the commit also changes 1 file(s) outside tests/, docs/internal/ and the .md docs (src/w1.c) -- RED driver gdnr3" "$_rout" \
+    && ! grep -qF "${R17a_8} driver gdnr3" "$_rout" \
+    && grep -qF "${R17b_8} NOT REPLAYED: the subject claims red-first, but the commit also changes 2 file(s) outside tests/, docs/internal/ and the .md docs (src/w2.c src/w3.c) -- the RED gdnr4 driver" "$_rout" \
+    && ! grep -qF "${R17b_8} driver gdnr4" "$_rout" \
+    && grep -qF "redfirst: 0 red-first commit(s), 0 red, 0 green, 0 skip, 0 invalid; with docs beside the tests: 0; not replayed: 2 claimed red-first (a red-first subject on a commit that also changes a file outside tests/, docs/internal/ and the .md docs): ${R17a_8} (src/w1.c) ${R17b_8} (src/w2.c +1)" "$_rout"; then
+    t_ok "131: R17 the zero/one-middle-word claims in ONE range (R16..R17b): the <R17a-8> (zero middle word) + the <R17b-8> (one middle word) NOT REPLAYED lines, no driver lines, summary 0/0/0/0 + not replayed: 2 with the ONE-SPACE join <R17a-8> (src/w1.c) <R17b-8> (src/w2.c +1), rc 0"
+else
+    t_fail "131: R17 the R16..R17b two-claim NOT REPLAYED + ONE-SPACE join (got rc=$_rrc: $(tr '\n' '|' < "$_rout" | head_bytes 400))"
 fi
 
 # --- 96 (M1178): a <SHA8> that is not a commit id -> rc 2, before anything is
@@ -2735,7 +2992,7 @@ fi
 } > "$tmp/gstublandok2"; chmod +x "$tmp/gstublandok2"
 cat > "$tmp/gcfg4.json" <<EOF
 {"dir":"$tmp/gdir","modelKeyFile":"$tmp/gdir/k","gitTokenFile":"$tmp/gdir/t",
-"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh","landRun":"$tmp/gstublandok2 <s> $tmp/glandF4.txt"}}
+"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","ledgerModels":["jlu/"],"gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh","landRun":"$tmp/gstublandok2 <s> $tmp/glandF4.txt"}}
 EOF
 _ggh4="$tmp/gh4"
 _ggh4l="$tmp/glandF4.txt"; rm -f "$_ggh4l"
@@ -2823,7 +3080,7 @@ _grun "$tmp/gcfg.json" "$G2c_8" B --state "$tmp/gstate111" --gate-home "$_ggh11"
     _gflags --ci-run "$tmp/gstubcigreen" --ci-log-dir "$_ggh11/ci"
 cat > "$tmp/gcfg11.json" <<EOF
 {"dir":"$tmp/gdir","modelKeyFile":"$tmp/gdir/k","gitTokenFile":"$tmp/gdir/t",
-"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh","landRun":"$tmp/gstublandok $tmp/gland111.txt"}}
+"host":{"pushHome":"$tmp","pushRepo":"$tmp/gpush.git","ledgerAddress":"$ADDR","ledgerModels":["jlu/"],"gateHome":"$tmp/gh","gateRun":"$tmp/gh/standin.sh","landRun":"$tmp/gstublandok $tmp/gland111.txt"}}
 EOF
 _ggh11dec="$_ggh11/$G2c_8/landing.decision"
 _ggh11_pend=$(grep "decision=pending" "$_ggh11dec" 2>/dev/null | tail -1)
@@ -3045,6 +3302,367 @@ if ( ulimit -s 2048 ) 2>/dev/null; then
     fi
 else
     t_skip_one "116: this shell cannot set a stack limit (ulimit -s): the ci stage's start under a small stack is not measured here"
+fi
+
+# 117-119: M1232-b wave 3, gate orchestrator's g1 step (the review step).
+# The driver's stand-in scripts are written BEFORE any guard test (the
+# rejected attempt's bug: it tested [ -x ] then created the file inside
+# the then-branch, so the guard was always false and the cell SKIPped).
+# Three cells:
+#   117 (start, detached): stand-in that appends its argv to a file and
+#     sleeps 5. gate/REVIEW_ON present; host.reviewRun = that stand-in.
+#     Assert: gate returns < 5s; note carries `review: started jhd-review-<s8>`;
+#     verdict unchanged (GREEN stays GREEN); after return, stand-in's args
+#     file appears.
+#   118 (keep): REVIEW_ON absent -> named skip reason, NOT a refusal word;
+#     verdict unchanged.
+#   119 (failed START): host.reviewRun = nonexistent path. REVIEW_ON present.
+#     Assert: note carries `review: could not be started` + review-rc<N> with
+#     nonzero rc + verdict unchanged (GREEN stays GREEN).
+
+# Write the stand-in for cell 117: appends argv to a file, sleeps 5
+_g117standin="$tmp/g117standin.sh"
+cat > "$_g117standin" <<'_g117standin_eof'
+#!/bin/sh
+# Stand-in for review command: write argv to file, sleep 5
+# The args file path is fixed (set by the test)
+printf '%s\n' "$@" >> "$_g117file"
+sleep 5
+exit 0
+_g117standin_eof
+chmod +x "$_g117standin"
+
+# Export the args file path for the stand-in
+export _g117file="$tmp/g117args.txt"
+
+# Cell 117 setup: config with host.reviewRun pointing to stand-in
+_g117gh="$tmp/g117gh"; mkdir -p "$_g117gh/gate"
+_g117args="$tmp/g117args.txt"; : > "$_g117args"
+mkdir -p "$tmp/g117dir"
+cat > "$tmp/g117dir/harness.json" <<_g117cfg
+{
+  "dir": "$tmp/g117dir",
+  "host": {
+    "pushRepo": "$tmp/gpush.git",
+    "gateHome": "$_g117gh",
+    "gateRun": "echo 'gate: OK'",
+    "ledgerAddress": "$ADDR",
+    "ledgerModels": ["jlu/"],
+    "reviewRun": "$_g117standin"
+  }
+}
+_g117cfg
+touch "$_g117gh/gate/REVIEW_ON"
+mkdir -p "$tmp/g117dir/ci"
+
+# Run cell 117
+_g117start=$(date +%s%N)
+_grun "$tmp/g117dir/harness.json" "$G2c_8" B --state "$tmp/gstate117" _gflags --ci-run "$tmp/gstubcigreen" --ci-log-dir "$tmp/g117dir/ci"
+_g117end=$(date +%s%N)
+_g117elapsed_ns=$((_g117end - _g117start))
+_g117elapsed_ms=$(( _g117elapsed_ns / 1000000 ))
+_g117got_red=0
+echo "$_gout" | grep -qE '^VERDICT (red|red-ci)' && _g117got_red=1
+
+# The gate passes the full SHA (r.master) to the review command, not the short SHA ($G2c_8)
+# Extract the master SHA from the gate output: "master 86bca7b7..."
+_g117fullsha=$(echo "$_gout" | grep -o 'master [0-9a-f]\{40\}' | grep -o '[0-9a-f]\{40\}' | head -1)
+if [ "$_g117fullsha" = "" ]; then
+    # Fallback: parse G2c to get full SHA
+    _g117fullsha=$(git -C "$ADDR" rev-parse "$G2c_8" 2>/dev/null || echo "")
+fi
+
+# Read the delivered note and check for the review line
+_g117note=$(_gnote "$G2c_8" "$tmp/g117dir")
+_g117has_review=0
+printf '%s\n' "$_g117note" | grep -q "review: started jhd-review-$G2c_8" && _g117has_review=1
+
+if [ "$_g117elapsed_ms" -lt 5000 ] \
+    && [ -f "$_g117args" ] \
+    && grep -qF "$_g117fullsha" "$_g117args" 2>/dev/null \
+    && [ "$_g117got_red" -eq 0 ] \
+    && [ "$_g117has_review" -eq 1 ]; then
+    t_ok "117: g1 detached start: stand-in started, gate returned < 5s, args file present, verdict unchanged GREEN, note has review line"
+else
+    t_fail "117: g1 detached start: stand-in started, gate returned < 5s, args file present, verdict unchanged GREEN, note has review line (elapsed_ms=$_g117elapsed_ms; args file: $([ -f "$_g117args" ] && echo PRESENT || echo absent); grep: $(grep -F "$_g117fullsha" "$_g117args" 2>/dev/null || echo absent); got_red=$_g117got_red; review_line=$(_g117has_review)); note: $(printf '%s' "$_g117note" | head_bytes 200)"
+fi
+
+# Cell 118: REVIEW_ON absent -> named skip reason
+_g118gh="$tmp/g118gh"; mkdir -p "$_g118gh/gate"
+mkdir -p "$tmp/g118dir"
+cat > "$tmp/g118dir/harness.json" <<_g118cfg
+{
+  "dir": "$tmp/g118dir",
+  "host": {
+    "pushRepo": "$tmp/gpush.git",
+    "gateHome": "$_g118gh",
+    "gateRun": "echo 'gate: OK'",
+    "ledgerAddress": "$ADDR",
+    "ledgerModels": ["jlu/"],
+    "reviewRun": "$_g117standin"
+  }
+}
+_g118cfg
+_grun "$tmp/g118dir/harness.json" "$G2c_8" B
+_g118has_skip=0
+echo "$_gout" | grep -q "review: skipped (gate/REVIEW_ON absent)" && _g118has_skip=1
+
+if [ "$_g118has_skip" -eq 1 ]; then
+    t_ok "118: REVIEW_ON absent -> named skip reason, NOT a refusal word; verdict unchanged"
+else
+    t_fail "118: REVIEW_ON absent -> named skip reason (got: $(tr '\n' '|' < "$_gout" | head_bytes 160))"
+fi
+
+# Cell 119: nonexistent reviewRun path
+_g119gh="$tmp/g119gh"; mkdir -p "$_g119gh/gate"
+mkdir -p "$tmp/g119dir"
+cat > "$tmp/g119dir/harness.json" <<_g119cfg
+{
+  "dir": "$tmp/g119dir",
+  "host": {
+    "pushRepo": "$tmp/gpush.git",
+    "gateHome": "$_g119gh",
+    "gateRun": "echo 'gate: OK'",
+    "ledgerAddress": "$ADDR",
+    "ledgerModels": ["jlu/"],
+    "reviewRun": "/tmp/g119_nonexistent_review"
+  }
+}
+_g119cfg
+touch "$_g119gh/gate/REVIEW_ON"
+mkdir -p "$tmp/g119dir/ci"
+_grun "$tmp/g119dir/harness.json" "$G2c_8" B --state "$tmp/gstate119" _gflags --ci-run "$tmp/gstubcigreen" --ci-log-dir "$tmp/g119dir/ci"
+_g119has_could=0
+echo "$_gout" | grep -q "review: could not be started" && _g119has_could=1
+_g119has_rc=0
+echo "$_gout" | grep -qE 'review-rc[1-9]' && _g119has_rc=1
+_g119got_red=0
+echo "$_gout" | grep -qE '^VERDICT (red|red-ci)' && _g119got_red=1
+
+# Read the delivered note and check for the review line
+_g119note=$(_gnote "$G2c_8" "$tmp/g119dir")
+_g119has_review=0
+printf '%s\n' "$_g119note" | grep -q "review: could not be started" && _g119has_review=1
+
+if [ "$_g119has_could" -eq 1 ] && [ "$_g119has_rc" -ge 1 ] && [ "$_g119got_red" -eq 0 ] && [ "$_g119has_review" -eq 1 ]; then
+    t_ok "119: reviewRun nonexistent path -> review: could not be started + review-rc<N> + verdict unchanged GREEN, note has review line"
+else
+    t_fail "119: reviewRun nonexistent path -> review: could not be started + review-rc<N> + note has review line (could_not=$_g119has_could; rc_word=$_g119has_rc; got_red=$_g119got_red; review_line=$_g119has_review; out: $(tr '\n' '|' < "$_gout" | head_bytes 240); note: $(printf '%s' "$_g119note" | head_bytes 200))"
+fi
+
+# 120 (relative nonexistent): host.reviewRun = a NONEXISTENT relative name
+# Assert: the note + stdout carry 'review: could not be started' + review-rc word + verdict unchanged (GREEN).
+_g120gh="$tmp/g120gh"; mkdir -p "$_g120gh/gate"
+mkdir -p "$tmp/g120dir"
+cat > "$tmp/g120dir/harness.json" <<_g120cfg
+{
+  "dir": "$tmp/g120dir",
+  "host": {
+    "pushRepo": "$tmp/gpush.git",
+    "gateHome": "$_g120gh",
+    "gateRun": "echo 'gate: OK'",
+    "ledgerAddress": "$ADDR",
+    "ledgerModels": ["jlu/"],
+    "reviewRun": "no_such_review_cmd_b1e"
+  }
+}
+_g120cfg
+touch "$_g120gh/gate/REVIEW_ON"
+mkdir -p "$tmp/g120dir/ci"
+_grun "$tmp/g120dir/harness.json" "$G2c_8" B --state "$tmp/gstate120" _gflags --ci-run "$tmp/gstubcigreen" --ci-log-dir "$tmp/g120dir/ci"
+_g120has_could=0
+echo "$_gout" | grep -q "review: could not be started" && _g120has_could=1
+_g120has_rc=0
+echo "$_gout" | grep -qE 'review-rc[1-9]' && _g120has_rc=1
+_g120got_red=0
+echo "$_gout" | grep -qE '^VERDICT (red|red-ci)' && _g120got_red=1
+
+# Read the delivered note and check for the review line
+_g120note=$(_gnote "$G2c_8" "$tmp/g120dir")
+_g120has_review=0
+printf '%s\n' "$_g120note" | grep -q "review: could not be started" && _g120has_review=1
+
+if [ "$_g120has_could" -eq 1 ] && [ "$_g120has_rc" -ge 1 ] && [ "$_g120got_red" -eq 0 ] && [ "$_g120has_review" -eq 1 ]; then
+    t_ok "120: reviewRun nonexistent relative -> review: could not be started + review-rc<N> + verdict unchanged GREEN, note has review line"
+else
+    t_fail "120: reviewRun nonexistent relative -> review: could not be started + review-rc<N> + note has review line (could_not=$_g120has_could; rc_word=$_g120has_rc; got_red=$_g120got_red; review_line=$_g120has_review; out: $(tr '\n' '|' < "$_gout" | head_bytes 240); note: $(printf '%s' "$_g120note" | head_bytes 200))"
+fi
+
+# --- 129 (P88): the C ledger stage and the reference script agree, line by line
+# THE DEFECT (the threadwork review, 2026-11-28). The stage is a port of the
+# host gate's ledger.sh, and its cells above describe the rule a second time.
+# The host's script changed on 2026-11-07 (the accept file's lines carry a date
+# and a reason) and on 2026-11-27 (Claude's Co-Authored-By line is good with the
+# anthropic address; only the bad lines are named), and the port did not: on the
+# host fixture's ten commits the two differed on seven lines, and no cell here
+# was red, because each cell pinned the port's own bytes.
+# So this cell does not describe the rule. It runs tests/tools/ledger_reference.sh
+# (the host's script; it differs from it only in taking the address from
+# LEDGER_ADDR) and the stage over the SAME commits with the SAME accept file,
+# and compares their output byte for byte. The commits are the host fixture's A
+# to K and three edges: M (listed by its id alone), N (Claude's line without a
+# model name), O (a free model whose id holds a provider's name without a slash).
+# The reference needs a git that knows %(trailers:key=...): without one the
+# cell is skipped, and says so.
+_cr="$tmp/cmp/r"; mkdir -p "$_cr/docs/internal"; git -C "$_cr" init -q
+_cmk() { # _cmk NAME AUTHOR_EMAIL MESSAGE -> the new commit's full id
+    printf '%s\n' "$1" > "$_cr/$1"; git -C "$_cr" add "$1"
+    GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL="$2" GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL="$ADDR" \
+        git -C "$_cr" -c user.name=x -c user.email="$ADDR" commit -q -m "$3"
+    git -C "$_cr" rev-parse HEAD
+}
+_cmk base "$ADDR" "base
+
+Co-Authored-By: jichi <$ADDR>
+Jichi-Build: e0fd1995
+Jichi-Model: jlu/qwen" > /dev/null
+if [ "$(git -C "$_cr" log -1 --format='%(trailers:key=Jichi-Build,valueonly)' | sed '/^$/d')" != "e0fd1995" ]; then
+    t_skip_one "129: this git ($(git --version)) does not know the %(trailers:key=...) format the reference script reads: the comparison of the ledger stage with the reference is not measured here"
+else
+    _cA=$(_cmk a "$ADDR" "A: no trailers at all")
+    _cB=$(_cmk b "$OTHER" "B: wrong author, no trailers")
+    _cC=$(_cmk c "$ADDR" "C: wrong co-author address
+
+Co-Authored-By: jichi <noreply@jichi>")
+    _cD=$(_cmk d "$ADDR" "D: priced model
+
+Co-Authored-By: jichi <$ADDR>
+Jichi-Build: e0fd1995
+Jichi-Model: openai/gpt-4o")
+    _cE=$(_cmk e "$ADDR" "E: no trailers, listed by a short id only")
+    _cmk f "$ADDR" "F: no trailers, not listed" > /dev/null
+    _cmk h "$ADDR" "H: Claude's line with the anthropic address beside the jichi block
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b" > /dev/null
+    _cmk i "$ADDR" "I: Claude's line with the operator's address
+
+Co-Authored-By: Claude Opus 5.5 <$ADDR>
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b" > /dev/null
+    _cmk docs/internal/j "$ADDR" "J: a docs/internal commit, Claude alone, another model name
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>" > /dev/null
+    _cmk k "$ADDR" "K: Claude alone on a code commit, with the build and the model
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b" > /dev/null
+    _cM=$(_cmk m "$ADDR" "M: no trailers, listed by its full id alone")
+    _cmk n "$ADDR" "N: Claude's line without a model name
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b" > /dev/null
+    _cmk o "$ADDR" "O: a free model whose id holds a provider's name without a slash
+
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/azure-like-name" > /dev/null
+    # P90: the allowed list is ["jlu/"]. O above is allowed (its id BEGINS with jlu/); these three are not.
+    _cmk p "$ADDR" "P: a bare alias, which holds no vendor's name
+
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: tts-1-hd" > /dev/null
+    _cmk q "$ADDR" "Q: two model lines, a lead's and a worker's, one of them outside the list
+
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: jlu/qwen3.8-27b
+Jichi-Model: gwdg/some-model" > /dev/null
+    _cmk r "$ADDR" "R: the allowed prefix inside the id, not at its beginning
+
+Co-Authored-By: jichi 0.15.0 <$ADDR>
+Jichi-Build: ad7a0d10
+Jichi-Model: proxy/jlu/x" > /dev/null
+    for _cs in "$_cA" "$_cB" "$_cC" "$_cD"; do printf '%s 2026-11-07 fixture\n' "$_cs"; done > "$tmp/cmp/accept"
+    printf '%.8s 2026-11-07 fixture short\n' "$_cE" >> "$tmp/cmp/accept"
+    printf '%s\n' "$_cM" >> "$tmp/cmp/accept"
+    LEDGER_ADDR="$ADDR" LEDGER_MODELS="jlu/" LEDGER_ACCEPT="$tmp/cmp/accept" sh "$SMOKE_ROOT/tests/tools/ledger_reference.sh" \
+        "$_cr" HEAD~16 HEAD < /dev/null > "$tmp/cmp/ref.out" 2> "$tmp/cmp/ref.err"
+    _crc_ref=$?
+    "$HBIN" gate run --config "$tmp/cfg.json" --stage ledger "$_cr" HEAD~16 HEAD \
+        --ledger-address "$ADDR" --ledger-accept "$tmp/cmp/accept" < /dev/null > "$tmp/cmp/c.out" 2> "$tmp/cmp/c.err"
+    _crc_c=$?
+    _cnref=$(grep -c . "$tmp/cmp/ref.out")
+    _cnacc=$(grep -c ' accepted:' "$tmp/cmp/ref.out")
+    if [ "$_cnref" -lt 15 ] || [ "$_cnacc" -ne 2 ] || [ "$(grep -c 'model-not-allowed=' "$tmp/cmp/ref.out")" -ne 4 ] || ! grep -q '^ledger: 16 commit(s), ' "$tmp/cmp/ref.out"; then
+        # The instrument first: a reference that printed too little would agree with
+        # a stage that printed nothing. 16 commits: H and O are good and print no
+        # line, so 14 commit lines and the count line; A and J are the two accepted
+        # ones; D, P, Q and R are the four lines with a model outside the list.
+        t_fail "129: the reference script did not judge the fixture (rc=$_crc_ref, $_cnref line(s), $_cnacc accepted; want at least 15 lines, 2 accepted, 4 with a model outside the list, and \"ledger: 16 commit(s), ...\"): $(tr '\n' '|' < "$tmp/cmp/ref.err" | head_bytes 200) -- the comparison below would be void"
+    elif [ "$_crc_ref" -ne "$_crc_c" ] || ! cmp -s "$tmp/cmp/ref.out" "$tmp/cmp/c.out"; then
+        t_fail "129: the ledger stage and the reference script differ on the same commits (rc: reference $_crc_ref, stage $_crc_c); the differing lines, reference '<' and stage '>': $(diff "$tmp/cmp/ref.out" "$tmp/cmp/c.out" | grep '^[<>]' | tr '\n' '|' | head_bytes 900)"
+    else
+        t_ok "129: the ledger stage prints the reference script's bytes for the same 16 commits and accept file ($_cnref lines, $_cnacc accepted, rc $_crc_c): Claude's line with the anthropic address, a line listed with a reason, a line listed by its id alone, a free model with a vendor's name in its id, a bare alias, two model lines, and the allowed prefix in the middle of an id"
+    fi
+fi
+
+# --- 130 (P90): the ledger stage refuses to run without host.ledgerModels -----
+# Which models a commit may come from is the host's decision, in its config.
+# A stage without the list would allow everything or refuse everything, and
+# neither is a judgment: it says which key is missing, exit 2, and judges nothing.
+sed 's/"ledgerModels":\["jlu\/"\],//' "$tmp/cfg.json" > "$tmp/cfg-nomodels.json"
+"$HBIN" gate run --config "$tmp/cfg-nomodels.json" --stage ledger "$LREPO" "$B" l1 \
+    --ledger-address "$ADDR" < /dev/null > "$tmp/c118.out" 2> "$tmp/c118.err"
+_c118=$?
+if grep -q ledgerModels "$tmp/cfg-nomodels.json"; then
+    t_fail "130: fixture: the config without the key still names ledgerModels"
+elif [ "$_c118" -ne 2 ] || ! grep -qF "host.ledgerModels" "$tmp/c118.err"; then
+    t_fail "130: the ledger stage without host.ledgerModels exited $_c118 (want 2, naming the key): $(tr '\n' '|' < "$tmp/c118.err" | head_bytes 300) $(tr '\n' '|' < "$tmp/c118.out" | head_bytes 120)"
+elif grep -q '^ledger: ' "$tmp/c118.out"; then
+    t_fail "130: the stage refused and still printed a count line: $(tr '\n' '|' < "$tmp/c118.out" | head_bytes 200)"
+else
+    t_ok "130: without host.ledgerModels the ledger stage is exit 2, names the key and judges nothing"
+fi
+
+# --- 131: in the reference script "*" is a WORD, not a pattern of the shell -----
+# LEDGER_MODELS="*" means "any model id". The script walked the list with
+# `for pfx in $MODELS`, unquoted, so the shell expanded * to the names of the
+# files in the CURRENT DIRECTORY, and no model id begins with those: from an
+# empty directory every id was allowed, from a directory with two files none
+# was (found by the drive's supervisor on 2026-11-28, with one commit and
+# `Jichi-Model: tts-1-hd`). The C stage's "*" has a unit test; cell 129 runs
+# the reference with "jlu/" and so never saw it. It failed closed, not open.
+_gd="$tmp/glob"
+mkdir -p "$_gd/repo" "$_gd/empty" "$_gd/full"
+: > "$_gd/full/alpha"; : > "$_gd/full/beta"
+git -C "$_gd/repo" init -q
+_gmk() { # _gmk NAME MESSAGE
+    printf '%s\n' "$1" > "$_gd/repo/$1"; git -C "$_gd/repo" add "$1"
+    GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL="$ADDR" GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL="$ADDR" \
+        git -C "$_gd/repo" -c user.name=x -c user.email="$ADDR" commit -q -m "$2"
+}
+_gmk base "base"
+_gmk one "one
+
+Co-Authored-By: jichi <$ADDR>
+Jichi-Build: e0fd1995
+Jichi-Model: tts-1-hd"
+_gref() { # _gref DIR MODELS -> the reference script's count line, run from DIR
+    (cd "$1" && LEDGER_ADDR="$ADDR" LEDGER_MODELS="$2" sh "$SMOKE_ROOT/tests/tools/ledger_reference.sh" \
+        "$_gd/repo" HEAD~1 HEAD < /dev/null 2>&1) | tail -1
+}
+if [ "$(git -C "$_gd/repo" log -1 --format='%(trailers:key=Jichi-Build,valueonly)' | sed '/^$/d')" != "e0fd1995" ]; then
+    t_skip_one "131: this git ($(git --version)) does not know the %(trailers:key=...) format the reference script reads"
+else
+    _ge=$(_gref "$_gd/empty" '*')
+    _gf=$(_gref "$_gd/full" '*')
+    _gn=$(_gref "$_gd/full" 'jlu/')
+    if [ "$_gn" != "ledger: 1 commit(s), 1 bad" ]; then
+        # The instrument: with a list that does not allow the id, the commit is bad.
+        t_fail "131: instrument: with LEDGER_MODELS=jlu/ the reference said [$_gn] of a commit whose model is tts-1-hd (want: ledger: 1 commit(s), 1 bad)"
+    elif [ "$_ge" = "ledger: 1 commit(s), 0 bad" ] && [ "$_gf" = "$_ge" ]; then
+        t_ok "131: the reference script's \"*\" allows any model id from an empty directory and from one with files alike"
+    else
+        t_fail "131: LEDGER_MODELS=\"*\": from an empty directory the reference says [$_ge], from a directory with two files [$_gf] (want \"ledger: 1 commit(s), 0 bad\" both times): the shell expanded the star to file names"
+    fi
 fi
 
 t_done

@@ -185,16 +185,15 @@ tmp=$(smoke_tmp)
 G=/usr/bin/grep
 [ -x "$G" ] || G=grep
 
-# Build the harness binary once, like the sweep's neighbours (a hollow binary
-# makes every cell not ok, per the sweep's hollowing rule).
-_mk=$(smoke_make)
-(cd "$SMOKE_ROOT" && $_mk jichi-harness -s) >/dev/null 2>&1
 # smoke_lint check 5: the fixture git children are neutralised, but $BIN must
 # be exercised so the lint sees the driver validate the just-built tree.
 "$BIN" --version > "$tmp/binv" 2>/dev/null
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HBIN="${JC_SMOKE_HBIN:-$ROOT/jichi-harness}"
+# The driver does not build its subject (smoke_lint check 26, F34): `make smoke`
+# has built it, and a make from here could relink or delete it.
+[ -x "$HBIN" ] || { echo "not ok - the harness binary $HBIN is not built (run make jichi-harness first)" >&2; exit 1; }
 
 # Neutralise ambient harness loader settings (env wins over the config) and
 # the operator's ambient git config for the fixture repos.
@@ -1009,7 +1008,7 @@ rm -rf "$D/pin-build/$S8" "$D/pin-build/$S8.build.log" "$D/pins/$S8"
 if [ "$RC20a" -eq 0 ] && [ "$SWAP20a" -eq 1 ] && [ "$CUR20a" = "$S8" ] \
    && "$G" -qF "repin: done $S8, doctors clean" "$tmp/o20a" \
    && [ "$RC20b" -eq 1 ] && "$G" -qF "repin: jichi --version does not say build: $S8" "$tmp/e20b"; then
-    t_ok "20: i-1 (b10's ANY-line form) -- arm (a) the REAL shape (jichi's build line MIDDLE, then a libcurl line last; harness's build line last) COMPLETES rc 0 (pins/current -> $S8, the `done $S8, doctors clean` last line: the port must accept ANY whole line, the reference's grep -qx form, repin.sh:54); arm (b) the same shape with 'build: <s8> (dirty)' on the middle line is STILL refused rc 1 with the byte-exact 'repin: jichi --version does not say build: $S8' (whole-line form kept: a suffix on a middle line is not a clean whole line)"
+    t_ok "20: i-1 (b10's ANY-line form) -- arm (a) the REAL shape (jichi's build line MIDDLE, then a libcurl line last; harness's build line last) COMPLETES rc 0 (pins/current -> $S8, the \`done $S8, doctors clean\` last line: the port must accept ANY whole line, the reference's grep -qx form, repin.sh:54); arm (b) the same shape with 'build: <s8> (dirty)' on the middle line is STILL refused rc 1 with the byte-exact 'repin: jichi --version does not say build: $S8' (whole-line form kept: a suffix on a middle line is not a clean whole line)"
 else
     t_fail "20: i-1 expected arm (a) rc 0 + success state (got rc=$RC20a; current=$CUR20a; last: $([ -f "$tmp/o20a" ] && tr '\n' '|' < "$tmp/o20a" | head_bytes 120); err: $(tr '\n' '|' < "$tmp/e20a" | head_bytes 120)) and arm (b) rc 1 + the byte-exact whole-line refusal (got rc=$RC20b: $(tr '\n' '|' < "$tmp/e20b" | head_bytes 160))"
 fi

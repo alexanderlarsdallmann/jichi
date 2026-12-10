@@ -16,6 +16,7 @@
 #include "jc_spawn.h"   /* M832 */
 #include "jc_fault.h"   /* M984: FAULT pause for the spool rewrite race */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -137,6 +138,7 @@ void jc_bg_mgr_init(struct jc_bg_mgr *m)
         m->procs[i].read_off = 0;
         m->procs[i].overflowed = 0;
         m->procs[i].cmd[0] = '\0';
+        m->procs[i].start_epoch = 0;
         m->procs[i].tail_len = 0;
         m->procs[i].tail_done = 0;
         jc_sb_init(&m->procs[i].buf);
@@ -517,6 +519,7 @@ int jc_bg_start(struct jc_bg_mgr *m, const char *command)
     int sfd;
     struct jc_bg_proc *p = NULL;
     pid_t pid;
+    time_t tv; /* M1259-b: the clock call, with the -1 failure mapped to 0 */
 
     if (command == NULL || command[0] == '\0') {
         return -1;
@@ -635,6 +638,11 @@ int jc_bg_start(struct jc_bg_mgr *m, const char *command)
     p->overflowed = 0;
     p->tail_len = 0;
     p->tail_done = 0;
+    /* M1259-b (review 2c): time() returns -1 on failure, and the record's
+     * contract is 0 = unknown (the print site's `!= 0` guard renders '-');
+     * storing the raw -1 would have computed a bogus huge elapsed instead. */
+    tv = time(NULL);
+    p->start_epoch = (tv == (time_t)-1) ? 0 : tv;
     jc_sb_init(&p->buf);
     jc_snprintf(p->cmd, sizeof(p->cmd), "%s", command);
     return p->id;
@@ -647,6 +655,7 @@ int jc_bg_adopt(struct jc_bg_mgr *m, int read_fd, long job_pgid,
     int i;
     int sfd;
     pid_t dpid;
+    time_t tv; /* M1259-b: the clock call, with the -1 failure mapped to 0 */
 
     if (m == NULL || read_fd < 0) {
         return -1;
@@ -771,6 +780,10 @@ int jc_bg_adopt(struct jc_bg_mgr *m, int read_fd, long job_pgid,
     p->overflowed = 0;
     p->tail_len = 0;
     p->tail_done = 0;
+    /* M1259-b (review 2c): the adopt is the record's start; the -1 clock
+     * failure is mapped to 0 = unknown, as in jc_bg_start (see there). */
+    tv = time(NULL);
+    p->start_epoch = (tv == (time_t)-1) ? 0 : tv;
     jc_sb_init(&p->buf);
     jc_snprintf(p->cmd, sizeof(p->cmd), "%s",
                 label != NULL ? label : "");
@@ -907,7 +920,41 @@ jc_status jc_bg_kill(struct jc_bg_mgr *m, int id)
     return JC_OK;
 }
 
-void jc_bg_mgr_free(struct jc_bg_mgr *m)
+/* M1259 (SV:0248 C5): the run-end record for ONE entry this call ENDS.
+ * Called only for a slot whose state is EXITED or KILLED (so rc is valid),
+ * BEFORE the slot is reset to JC_BG_FREE. One line per ended job, no more
+ * (B8); elapsed is '-' when start_epoch is 0 (B8). `out` NULL = silent (the
+ * unit-test shape). */
+static void bg_end_record_line(FILE *out, struct jc_bg_proc *p)
+{
+    static const char *names[] = { "RUNNING", "EXITED", "KILLED", "FREE" };
+    char cmd80[81];
+    long elapsed = -1;
+    if (out == NULL) {
+        return;
+    }
+    if (p->start_epoch != 0 && time(NULL) >= (time_t)p->start_epoch) {
+        elapsed = (long)(time(NULL) - (time_t)p->start_epoch);
+    }
+    /* first 80 bytes of the command, NUL-terminated in 81 */
+    {
+        jc_size n = 0;
+        while (n < 80 && p->cmd[n] != '\0') {
+            cmd80[n] = p->cmd[n];
+            n++;
+        }
+        cmd80[n] = '\0';
+    }
+    if (elapsed < 0) {
+        fprintf(out, "[bg] ended id=%d state=%s rc=%d elapsed=- cmd=%s\n",
+                p->id, names[p->state & 0x07], p->exit_code, cmd80);
+    } else {
+        fprintf(out, "[bg] ended id=%d state=%s rc=%d elapsed=%ld cmd=%s\n",
+                p->id, names[p->state & 0x07], p->exit_code, elapsed, cmd80);
+    }
+}
+
+void jc_bg_mgr_free(struct jc_bg_mgr *m, FILE *out)
 {
     int i;
     /* M1192 B1 (load-bearing): an ADOPTED entry still RUNNING is NOT killed
@@ -940,6 +987,15 @@ void jc_bg_mgr_free(struct jc_bg_mgr *m)
                 waitpid((pid_t)p->pid, NULL, 0);
                 p->state = JC_BG_KILLED;
             }
+        }
+        /* M1259 (B6): one record line per entry this call ENDS -- the
+         * killed/reaped started jobs just above, and the slots that were
+         * already EXITED/KILLED (the reaper or a kill_background left them
+         * here; their spool is done too). ADOPTED entries still RUNNING are
+         * untouched: the M1192 B1 skip holds and they print NO line, because
+         * the job outlives the command by design. */
+        if (p->state == JC_BG_EXITED || p->state == JC_BG_KILLED) {
+            bg_end_record_line(out, p);
         }
         /* The kill-arm comment holds for every entry we just handled. */
         if (p->spool[0] != '\0' && !(p->adopted && p->state == JC_BG_RUNNING)) {

@@ -148,7 +148,7 @@ before M860 carry `<sid>-t<task>`; split them where a child's `seq` starts again
 | --- | --- |
 | `turn_start` | `mode`, `model`; *(full)* `prompt` |
 | `turn_end` | `result` (ok/aborted/error); `rss_kb` (the process's resident set, M180 — the session's memory curve lives in the log); under `--auto`: `outcome`, `tokens_used`, `tool_calls` |
-| `model_call` | `model` (config name), `model_id` (the **wire** model id, M289 — the summarizer groups by this so a config rename does not split a model's history), `attempt`, `status` (HTTP), `latency_ms`, `ttft_ms` (M897, see "First-token time" below), `ok`; on success `in_tok`, `out_tok`, `cache_read_in`, `cache_write_in`, `cost_usd`; *(full)* `response`; on failure `result` (`aborted` / `timeout` / `error` — `timeout` is a stalled/frozen model, M22c), `fail_class` (a stable token naming the failure class, see "The failure class" below, M1039), and `stream_error` when the server sent its error inside a 200 stream (M909). `cache_read_in` is the input tokens served from a prompt-cache hit, `cache_write_in` the tokens written to the cache — Anthropic reports both, OpenAI-compatible backends only `cache_read_in` (M31a). On success also `sys_tok`, `tools_tok`, `hist_tok` (M192) — the **estimated** composition of this call's prompt: system prompt, serialized tool schemas, and history. They use the same byte/4 heuristic as the compaction trigger, so attribution and compaction decisions can never disagree; against the real `in_tok` their sum gives the M77 calibration ratio per call. See "Where did the input go" below; `truncated` (M858, see below) |
+| `model_call` | `model` (config name), `model_id` (the **wire** model id, M289 — the summarizer groups by this so a config rename does not split a model's history), `attempt`, `status` (HTTP), `latency_ms`, `ttft_ms` (M897, see "First-token time" below), `ok`; on success `in_tok`, `out_tok`, `cache_read_in`, `cache_write_in`, `cost_usd`; *(full)* `response`; on failure `result` (`aborted` / `timeout` / `error` — `timeout` is a stalled/frozen model, M22c), `fail_class` (a stable token naming the failure class, see "The failure class" below, M1039), and `stream_error` when the server sent its error inside a 200 stream (M914). `cache_read_in` is the input tokens served from a prompt-cache hit, `cache_write_in` the tokens written to the cache — Anthropic reports both, OpenAI-compatible backends only `cache_read_in` (M31a). On success also `sys_tok`, `tools_tok`, `hist_tok` (M192) — the **estimated** composition of this call's prompt: system prompt, serialized tool schemas, and history. They use the same byte/4 heuristic as the compaction trigger, so attribution and compaction decisions can never disagree; against the real `in_tok` their sum gives the M77 calibration ratio per call. See "Where did the input go" below; `truncated` (M858, see below) |
 | `model_retry` | `attempt`, `status`, `backoff_ms`, `reason` (`timeout` / `transient`) |
 | `test_edit` | `tool` (`edit_file`/`apply_patch`) and `path` — M88's moved-goalpost heuristic fired: a **test assertion was modified** during an autonomous run. Mirrored here (M417) from the envelope's `test_assertion_edit` journal event so the *offline* readers see it: `telemetry` renders a loud `Goalposts:` line, and `learn analyze` raises a `test_edit` insight at threshold **one** — a single gate edit is the difference between a grade and a gamed grade. The measured case that earned it: ten warnings on one run, verdict PASS, evidence deleted (see [GATE_INTEGRITY.md](GATE_INTEGRITY.md) §10 and `attempt`'s TAINTED verdict). |
 | `args_repair` | `tool`, `ok`, and `kind` — `"json"` for an M148 syntax repair (trailing comma, unclosed brace, Python literal), `"unwrap"` for an M172 self-named argument wrapper (`{"edit_file": {…}}` instead of `{…}`), or `"elided_placeholder"` (M289) when the model sent back jichi's own argument-elision marker as arguments. The last is always `ok:false` — it is **unrepairable by design**, since the real arguments were dropped from context on purpose — and is counted so the rate stays visible instead of hiding among generic shape failures; see [COMPACTION.md](COMPACTION.md). Both are argument repairs, so both count toward the `Self-correction` totals; the `kind` field is there so you can disaggregate a *syntax* problem from a *shape* one — they call for different fixes. Since M353 a **successful** repair is also announced to the *model* on the repaired call's own result (one bracketed note asking for strictly valid JSON) — before that, only this event and an INFO log ever knew, so the model ran on silently fixed arguments and kept the habit |
@@ -158,6 +158,8 @@ before M860 carry `<sid>-t<task>`; split them where a child's `seq` starts again
 | `compact` | (history was summarized this turn); mid-turn: `phase:"midturn"`, `elided`, and the M192 split `dup` / `age` — `dup` counts elisions from the **zero-loss** superseded-read pass (M93/M94), `age` from the lossy age-based fallback. `dup + age == elided`. Before the split, one merged count could not say which mechanism was doing the work, so the dedup's effectiveness was unmeasurable |
 | `args_truncated` | `tool` — the call's arguments were cut off at the model's output-token ceiling (M334); the paired error result names the ceiling rather than blaming the JSON |
 | `constraint` | `tool`, `reason` — a constraint the operator wrote refused a violating tool call mechanically (M110). Since M734 only authored constraints refuse; a call against an inferred one runs, and the run journal's `constraint_advisory` records it |
+| `fence_unreadable` | `key`, `value`, `reading`, `source`, `level` — a fence key held a value jichi could not read; in detail below |
+| `inject_unapplied` | `count`, `queued`, `refused` — a run ended with operator notes (`inject`) that no model request carried; one per such run; [CONTROL.md](CONTROL.md) |
 | `constraint_exempt` | `tool`, `why` — an **inferred** read-only was set aside for a write, because an explicit `--edit-scope`/`editScope` names that exact path (M459; since M734 what it sets aside is advice, as an inferred rule no longer refuses). Emitted only when the exemption changed the outcome, so an ordinary in-scope write is silent. A constraint quietly *not* applied is as opaque as one quietly applied, which is why this exists at all |
 | `hook` | `hook`, `tool`, `outcome`, `timeout_s`, `code` — a lifecycle hook **failed** (M25/M326v). `outcome` is a bounded classifier: `start_failed` (the process never started) · `timeout` (killed at its limit) · **`not_runnable`** (exit 126/127 — the command was missing or not executable, so *the check did not run*, M584) · `nonzero_exit` (it ran and complained). `code` carries the exit status when there was one. A clean hook, a deliberate `exit 2` block, and a hook answering with the JSON contract write **nothing**: this is a failure log, not a trace |
 | `kinetic` | `subject`, `decision` — the kinetic gate ruled on a hardware-actuating call (M163) |
@@ -175,7 +177,7 @@ before M860 carry `<sid>-t<task>`; split them where a child's `seq` starts again
 | `test_edit_hold` | `task`, `files` — a write child changed an existing test assertion, and its merge was held: kept as `parallel-test-edit` (M865) |
 | `metric_gate` | `task`, `verdict` (`merged`, `held`, `unknown`), `base`, `value` — the metric gate measured a child that moved a pin (M875) |
 | `loop_stop` | `kind` (`same_result`, `refused`, `placeholder`, `rotation`), `repeat` — a child ended for repeating itself (M829's stop, M869's two, M870's window) |
-| `worker_outcome` | `task`, `task_run`, `stop`, `looped`, `flag`, `tool_calls`, `tokens`, `kept`, `why` — one per LAUNCHED task at the batch's end (M1194, def-377 W6.2); story below |
+| `worker_outcome` | `task`, `task_run`, `stop`, `looped`, `flag`, `tool_calls`, `tokens`, `notes_accepted`, `notes_read`, `kept`, `why` — one per LAUNCHED task at the batch's end; story below |
 | `worker_flag` | `task`, `reason` (`no_edit`, `placeholders`), `edits` — the parent's `spawn_parallel` supervision flag fired for a task (M1194, def-377 W2.4); story below |
 | `privileged` | `launcher`, `decision` — the privileged-command gate ruled on a sudo-class launch (M152/M153); the always-on audit log holds the full record |
 | `retrieve` | `blocks`, `tokens` — auto-context retrieval attached passages to the user turn (M61) |
@@ -211,6 +213,19 @@ reached the `max_tokens` the request sent. The second test exists because on the
 institution's gateway a tool-call reply cut at the ceiling ends `finish_reason: "tool_calls"`
 (measured 2026-10-02); before M858 such a cut showed only as `out_tok` equal to the ceiling.
 Absent means not cut.
+
+**`fence_unreadable` in detail.** A key that sets a fence held a value jichi could not read
+as true or false, and it was read as the fenced side. `key` is the key and `value` the value
+as written (cut). `reading` is `fenced`. `source` says where the value stood:
+- `config`: `pathFence` or `selfReview` in the configuration. Written once per process, with
+  the first turn. Under `strictness.unreadableFence: refuse` it is written although no run
+  begins, so that a drive can count how often it was stopped. `level` is `warn` or `refuse`.
+- `tool_arg`: the `readonly` a model passed to `spawn_subagent`. No `level`: the strictness
+  key is about the configuration's values.
+
+`jichi telemetry` counts the events and names each key once. The count over a long drive is
+what revisits the provisional default, `warn` (the decision of 2026-11-17). An agent
+profile's `readonly:` line writes no event: a profile is parsed before the log exists.
 
 **`dirty_dispatch` in detail (M1006, M1006-a).** A WRITE `spawn_subagent` dispatch checks
 the LIVE workspace for uncommitted changes before forking a child's worktree; a read-only
@@ -256,6 +271,18 @@ and reports how many were of a flagged task and how many were a supervised soft
 stop. It is emitted by the parent (the child never sees it), `task` 1-based like
 every sibling pool telemetry. A parent killed before the batch's end emits no row
 for its remaining tasks.
+
+**`notes_accepted` and `notes_read`.** A supervisor's `inject-task` note is accepted
+by the parent at once and read by the worker only at its next tool boundary; a worker
+whose next reply is its last never reads it. `notes_accepted` is how many notes the
+parent accepted for the task. `notes_read` is how many of them were in a request that
+the task's model received: the worker counts and reports with its result. It says
+nothing about whether the model acted on a note. **`notes_read` is absent, not 0, for
+a task that ended without a result** (stopped, killed): what it read is then not
+known. The lines the parent writes into the same pipe for its own supervision (the
+wrap-up text, the stop line) are not notes and are in neither count. The batch result
+the lead model reads names a task whose two counts differ, and `status` carries both
+per task while the batch is live ([CONTROL.md](CONTROL.md)).
 
 ### Reading a tool's ok-rate (M168)
 
@@ -564,7 +591,7 @@ fixed vocabulary:
 | `dns` | the host could not be resolved |
 | `refused` | the connection was refused after DNS (nothing is listening) |
 | `http-status` | a status **≥ 400** was received — the server spoke |
-| `provider-error` | an error inside a stream that began with a 2xx status (M909) |
+| `provider-error` | an error inside a stream that began with a 2xx status (M914) |
 | `aborted` | the call was aborted (jichi's own abort, a signal or the envelope) |
 
 Two properties make it safe to build greps on:
@@ -588,7 +615,7 @@ grep -o '"fail_class":"[a-z-]*"' run.jsonl | sort | uniq -c
 Older logs have no `fail_class` field and the token is simply absent, so existing reports are
 unchanged.
 
-## Errors inside a stream (M909)
+## Errors inside a stream (M914)
 
 A server can report an error **after** it has answered `200 OK` and opened a stream. LM Studio
 does so for a request larger than the context the model was loaded with:
@@ -600,7 +627,7 @@ data: {"error":{"message":"Engine protocol predict request returned 400: {\"erro
 
 The same request without streaming is a plain HTTP 400. Such a call is now a failed `model_call`
 (`"result":"error"`, `"status":200`) carrying the server's message as **`stream_error`**, and the
-run fails as it would on the 400. Before M909 the message became the reply: the call was recorded
+run fails as it would on the 400. Before M914 the message became the reply: the call was recorded
 as a success with 0 tokens, and a curriculum attempt failed on an "answer" that was an error.
 
 ## Joined to the tool registry: paid-for vs called (M314)

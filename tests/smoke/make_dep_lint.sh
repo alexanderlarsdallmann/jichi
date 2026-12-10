@@ -22,7 +22,7 @@
 #       `src/harness/` and ends `.o`): 26 on this head.
 #   (c) the .d names the -include reads (the vars in `$(VAR:.o=.d)`).
 #
-# Checks (t_plan 5):
+# Checks (t_plan 6):
 #   C1: route 1 and route 2 agree -- the "audit the universe twice" leg.
 #       A var a future edit stops linking, or links without defining, shows
 #       up as an object on one side only, and the failure names it.
@@ -46,11 +46,26 @@
 #       (`VAR = src/harness/<name>.o`, the same line-anchored form route 1
 #       uses), or (b) one of the non-harness vars the block legitimately
 #       carries (the whitelist, enumerated in the check, M1204-audit#5).
+#   C6: (F49) what a build writes, `make clean` removes. A second universe,
+#       wider than the harness: every -o target of a dry run of
+#       `all test smoke-tools` (objects and binaries; -n -B plans every
+#       command and runs none) must be among the names `make -n clean`
+#       hands to rm. WHY: the clean recipe is a hand-kept list of object
+#       variables, and HARNESS_REVIEW (added 2026-11-27) was never put on
+#       it. src/harness/jc_harness_review.o therefore survived every
+#       `make clean`, and since make rebuilds an object only when its
+#       source is newer, each stage of `make ci` after the first that built
+#       it -- another compiler, -O2, the sanitizers, the release flags --
+#       linked the first stage's object and never compiled that file
+#       itself. Found when a coverage object from one build broke the link
+#       of the next (2026-12-03). NOT in this universe: the fuzz binaries,
+#       the examples, and what is written without -o (.d, coverage notes),
+#       which clean removes with find.
 #
-# Floors are today's exact numbers (26/26), not a round one.
+# Floors are today's exact numbers (26/26; C6: 409 targets), not a round one.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 5
+t_plan 6
 MK="$SMOKE_ROOT/Makefile"
 tmp=$(smoke_tmp)
 _mke=$(smoke_make)
@@ -176,6 +191,22 @@ if [ -n "${_inc_lno:-}" ] && [ -s "$tmp/incblock" ]; then
     fi
 else
     t_fail "C5: no -include block to audit (the dependency-include line is missing or empty) -- M1204-audit#5"
+fi
+
+# --- C6 (F49): what a build writes, `make clean` removes ---------------------
+( cd "$SMOKE_ROOT" && "$_mke" -n -B all test smoke-tools < /dev/null 2>/dev/null ) \
+    | tr ' ' '\n' | awk 'p { print; p = 0 } $0 == "-o" { p = 1 }' \
+    | LC_ALL=C sort -u > "$tmp/c6built"
+( cd "$SMOKE_ROOT" && "$_mke" -n clean < /dev/null 2>/dev/null ) \
+    | tr ' \t' '\n\n' | grep -v '^-' | LC_ALL=C sort -u > "$tmp/c6cleaned"
+_c6_n=$(grep -c . "$tmp/c6built")
+_c6_left=$(LC_ALL=C comm -23 "$tmp/c6built" "$tmp/c6cleaned" | tr '\n' ' ')
+if [ "$_c6_n" -lt 409 ]; then
+    t_fail "C6: the dry run of all, test and smoke-tools named only $_c6_n -o target(s) (floor 409) -- the extraction reads too little to judge the clean recipe (F49)"
+elif [ -z "$_c6_left" ]; then
+    t_ok "C6: all $_c6_n targets a build of all, test and smoke-tools writes are on the clean recipe's list (F49)"
+else
+    t_fail "C6: make clean leaves what a build writes: $_c6_left-- make rebuilds an object only when its source is newer, so the next build of ANOTHER kind (another compiler, the sanitizers, release flags) links this stale one and never compiles the file itself (F49)"
 fi
 
 t_done

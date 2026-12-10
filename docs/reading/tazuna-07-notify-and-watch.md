@@ -67,7 +67,7 @@ whole. Then it delivers on four channels.
   model call, so `notify` also injects the note into it. "Live" is three tests,
   chained with `&&`:
 
-```c src/harness/jc_harness_notify.c:jc_harness_notify
+```c src/harness/jc_harness_notify.c:notify_deliver
     if (newest >= 0 && !scratch) {
 ...
             stat(sock_path, &st) == 0 && S_ISSOCK(st.st_mode) &&
@@ -89,6 +89,16 @@ whole. Then it delivers on four channels.
   **the digest path** as its last argument. The reference script hard-coded a
   desktop notification here. With the hook, mail or chat is a one-line script,
   and the harness holds no extra secret.
+
+**A second sender uses the same note and inject.** The push tick tells the lead
+when the push's identity check held a commit back (chapter 6). It calls
+`src/harness/jc_harness_notify.c:jc_harness_notify_push`, which runs the same
+function with one switch set. The note then says `Host push` and is named
+`<stamp>-push-<SHA8>.md`, and there is **no digest line and no operator hook**:
+`digest.md` is the gate's record of verdicts, its readers take every line as
+one, and a refusal by the push is not a verdict. That is why the function that
+does the work is `notify_deliver`, with `jc_harness_notify` and
+`jc_harness_notify_push` as its two entries.
 
 The inject's rc and the hook's rc never change `notify`'s rc. Once the note and
 the digest line are written, the verdict has been delivered, and `notify`

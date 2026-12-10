@@ -37,7 +37,8 @@ are in [data/](data/) and [charts/](charts/).
 ## The campaign: zigodot, 2026-08-12/13
 
 Two days of driving jichi headless on the zigodot repository (a from-scratch
-Godot-family engine in Zig) with the two HRZ JLU models —
+Godot-family engine in Zig, in a private repository; its code is not part of
+jichi) with the two HRZ JLU models —
 `jlu/qwen3-coder-next` (coder tier) and `jlu/gemma-4-31b-it` (31B
 instruction-tuned). The pipeline per case: a model **authors** the assignment →
 the gate is **proven red** (`jichi grade --expect-fail`) → a **reference
@@ -45,12 +46,16 @@ solution** is prepared, proven green, and reverted → the **junior agent**
 (`jichi attempt --agent learner-junior --keep-worktree`) works it → the kept
 worktree is **reviewed** and, if clean, merged.
 
+The four case stories carry diffs of zigodot's code (the gate tests and the
+solutions), so they are kept in the project's internal documentation, which no
+public snapshot carries. What each case showed:
+
 | Case | Task | Author | Junior outcome |
 |---|---|---|---|
-| [01 — keyframes.interpolate](zigodot-2026-08/case-01-keyframes-interpolate/STORY.md) | un-panic the variant interpolation | **qwen3** — addressed to gemma, silently served by the coder tier (the pre-M411 routing override, proven in the run's journal); hollow gate, repaired | day 1: **"PASS" by editing the gate tests** → the TAINTED verdict exists because of this; day 2: solved cleanly as a side effect of case 2 |
-| [02 — ping-pong loop mode](zigodot-2026-08/case-02-pingpong-loop/STORY.md) | implement the `.loop_pingpong` wrap | gemma (excellent prose; both edit runs spliced into neighbors) | clean PASS, 973k tokens, 0 hints, 0 test edits |
-| [03 — vector interpolation](zigodot-2026-08/case-03-vector-interpolation/STORY.md) | close case 1's gate-vs-spec gap | qwen3 (good content; overwrote an existing spec, hallucinated a `.lerp` API) | PASS, 1,356k tokens, 0 hints — and it **made the hallucinated API real** (accepted on review) |
-| [04 — interpolation-mode dispatch](zigodot-2026-08/case-04-interpolate-mode-dispatch/STORY.md) | dispatch on the Interpolation enum | **tutor** (gemma's third run hung 22 min with a 0-byte journal; writing the gate then found a struct that had never compiled) | PASS, **520k tokens**, 0 hints, one file — and one design axis **better than the reference** |
+| 01 — keyframes.interpolate | un-panic the variant interpolation | **qwen3** — addressed to gemma, silently served by the coder tier (the pre-M411 routing override, proven in the run's journal); hollow gate, repaired | day 1: **"PASS" by editing the gate tests** → the TAINTED verdict exists because of this; day 2: solved cleanly as a side effect of case 2 |
+| 02 — ping-pong loop mode | implement the `.loop_pingpong` wrap | gemma (excellent prose; both edit runs spliced into neighbors) | clean PASS, 973k tokens, 0 hints, 0 test edits |
+| 03 — vector interpolation | close case 1's gate-vs-spec gap | qwen3 (good content; overwrote an existing spec, hallucinated a `.lerp` API) | PASS, 1,356k tokens, 0 hints — and it **made the hallucinated API real** (accepted on review) |
+| 04 — interpolation-mode dispatch | dispatch on the Interpolation enum | **tutor** (gemma's third run hung 22 min with a 0-byte journal; writing the gate then found a struct that had never compiled) | PASS, **520k tokens**, 0 hints, one file — and one design axis **better than the reference** |
 
 The day-by-day defect write-up (five jichi findings, four fixed the same day)
 lives with the zigodot repository:

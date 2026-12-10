@@ -159,6 +159,12 @@ int jc_parallel_parse_msg(const char *line, struct jc_pmsg *out)
         out->term = jc_json_clamp_int(jc_json_get_num(o, "term", 0.0));          /* M854 */
         out->overflow = jc_json_clamp_int(jc_json_get_num(o, "overflow", 0.0));  /* M854 */
         out->cut = jc_json_clamp_int(jc_json_get_num(o, "cut", 0.0));            /* M858 */
+        /* F22: absent is -1, "unknown" -- never 0, which would say that the
+         * child read nothing. */
+        out->notes_read = jc_json_clamp_int(jc_json_get_num(o, "notes_read", -1.0));
+        if (out->notes_read < 0) {
+            out->notes_read = -1;
+        }
         out->tused = jc_json_clamp_int(jc_json_get_num(o, "tused", 0.0));        /* M861 */
         out->looped = jc_json_clamp_int(jc_json_get_num(o, "looped", 0.0));      /* M869 */
         out->fcount = jc_json_clamp_int(jc_json_get_num(o, "fcount", 0.0));      /* M876 */
@@ -233,6 +239,47 @@ const char *jc_parallel_ending(int write, int has_worktree, int finished,
         return "reached its share of the run's budget";
     }
     return NULL;
+}
+
+int jc_parallel_notes_accepted(const char *kinds)
+{
+    int n = 0;
+
+    if (kinds == NULL) {
+        return 0;
+    }
+    for (; *kinds != '\0'; kinds++) {
+        if (*kinds == 'n') {
+            n++;
+        }
+    }
+    return n;
+}
+
+int jc_parallel_notes_delivered(const char *kinds, int lines_read)
+{
+    int n = 0;
+    int i;
+
+    if (lines_read < 0) {
+        return -1;
+    }
+    if (kinds == NULL) {
+        return 0;
+    }
+    for (i = 0; kinds[i] != '\0' && i < lines_read; i++) {
+        if (kinds[i] == 'n') {
+            /* the note's last line: the lines after it that continue it */
+            int last = i;
+            while (kinds[last + 1] == 'c') {
+                last++;
+            }
+            if (last < lines_read) {
+                n++;
+            }
+        }
+    }
+    return n;
 }
 
 const char *jc_parallel_loop_ending(int looped)

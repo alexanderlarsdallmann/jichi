@@ -128,7 +128,8 @@ size_t cJSON_jc_get_max_nodes(void);
  * the per-parse node cap above (its data would exceed JC_JSON_MAX_NODES),
  * else 0. It does not clear itself -- a parse is atomic, so the flag
  * describes the last cJSON_Parse. A parse that failed for any other reason
- * (malformed JSON) reads 0. The public constructors never set it. */
+ * (malformed JSON) reads 0. The public constructors never set it. A parse
+ * with a NULL argument is itself the most recent call and reads 0 (M1278). */
 int    cJSON_jc_parse_refused_by_cap(void);
 
 /* Iterate the elements of an Array or Object. */

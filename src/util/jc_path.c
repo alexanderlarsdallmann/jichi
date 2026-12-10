@@ -487,3 +487,61 @@ jc_status jc_path_from_argv0(const char *argv0, const char *path_env,
     }
     return JC_ERR_NOTFOUND;
 }
+
+/* jc_self_exe and its seam: see jc_path.h. */
+static char g_self_exe_argv0[JC_PATH_MAX]; /* empty: init not called, or argv[0] did not resolve */
+
+void jc_self_exe_init(const char *argv0)
+{
+    const char *path_env = getenv("PATH");
+
+    g_self_exe_argv0[0] = '\0';
+    if (argv0 == NULL || argv0[0] == '\0') {
+        return;
+    }
+    if (jc_path_from_argv0(argv0, path_env, g_self_exe_argv0,
+                           sizeof g_self_exe_argv0) != JC_OK) {
+        g_self_exe_argv0[0] = '\0';
+    }
+}
+
+jc_status jc_self_exe_from(const char *const *links, int nlinks,
+                           char *out, jc_size cap)
+{
+    int i;
+    ssize_t n;
+    jc_size len;
+
+    if (out == NULL || cap == 0) {
+        return JC_ERR_INVALID;
+    }
+    for (i = 0; i < nlinks; i++) {
+        if (links[i] == NULL) {
+            continue;
+        }
+        n = readlink(links[i], out, cap - 1);
+        if (n > 0 && (jc_size)n < cap - 1) {
+            out[n] = '\0';
+            return JC_OK;
+        }
+    }
+    len = (jc_size)strlen(g_self_exe_argv0);
+    if (len == 0) {
+        return JC_ERR_NOTFOUND;
+    }
+    if (len >= cap) {
+        return JC_ERR_INVALID;
+    }
+    memcpy(out, g_self_exe_argv0, len + 1);
+    return JC_OK;
+}
+
+jc_status jc_self_exe(char *out, jc_size cap)
+{
+    static const char *const links[2] = {
+        "/proc/self/exe",         /* Linux; NetBSD's procfs */
+        "/proc/self/path/a.out"   /* illumos */
+    };
+
+    return jc_self_exe_from(links, 2, out, cap);
+}

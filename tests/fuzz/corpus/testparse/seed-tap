@@ -1,0 +1,4 @@
+1..3
+ok 1 - first
+not ok 2 - second
+ok 3 - third # SKIP no tty

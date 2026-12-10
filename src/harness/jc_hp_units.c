@@ -23,12 +23,13 @@
 #include "jc_harness_push.h"
 #include "jc_harness_config.h"
 #include "jc_snprintf.h"
+#include "jc_path.h"              /* jc_self_exe: the harness's own path */
 #include "jc_mem.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>   /* readlink */
+#include <unistd.h>   /* getcwd */
 
 /* Paths hang off the config's dir / the host dir; give the joins room, the
  * same bound jc_harness_push.c's PATH_CAP uses for the mirror joins. */
@@ -138,20 +139,17 @@ units_abs_config(const char *path, char *out, size_t cap)
     return 1;
 }
 
-/* The harness's own executable path for the unit's ExecStart (readlink
- * /proc/self/exe, the M1053 idiom already used by self_exe in
+/* The harness's own executable path for the unit's ExecStart (jc_self_exe,
+ * the M1053 idiom already used by self_exe in
  * jc_harness_push.c; that one is file-local, so this file carries its own).
  * Returns 1 on success. */
 static int
 units_self_path(char *out, size_t cap)
 {
     char buf[PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -302,7 +300,7 @@ jc_harness_push_units_run(const char *config_path, const char *positional,
     }
     if (!units_self_path(harness, sizeof harness)) {
         push_refuse_line("could not resolve the harness's own path "
-            "(readlink /proc/self/exe failed); the unit's ExecStart cannot "
+            "(jc_self_exe failed); the unit's ExecStart cannot "
             "name the tick command; refused");
         return 1;
     }

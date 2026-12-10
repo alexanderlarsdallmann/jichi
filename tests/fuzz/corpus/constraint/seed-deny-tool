@@ -1,0 +1,1 @@
+deny-tool run_terminal_command; deny-tool write_file

@@ -692,6 +692,20 @@ struct jc_app {
                                            * child's private temp dir (M852's
                                            * TMPDIR), which its file tools may
                                            * reach as its shell does; "" else */
+    long                     pool_notes_folded; /* F22: lines a pool child
+                                           * folded from its note pipe      */
+    long                     pool_notes_sent;   /* F22: how many of them a
+                                           * model request has carried      */
+    int                      fence_unreadable_told; /* def-415: the config's
+                                           * unreadable fence keys are in the
+                                           * telemetry log already (once)   */
+    const char              *tool_call_model; /* P89: the wire id of the model
+                                           * whose reply holds the tool call
+                                           * now being executed; set by the
+                                           * agent loop before EVERY tool
+                                           * call, at every depth (a nested
+                                           * run switches the model and sets
+                                           * its own). NULL outside a call. */
     int                      cmd_stopped; /* M885: the last command
                                            * jc_app_run_command_ex ran was killed
                                            * because abort_flag was set (the run
@@ -853,6 +867,20 @@ int jc_app_load_telemetry(struct jc_app *app, struct jc_telemetry_summary *out,
  * one-liners instead of carrying the conditional twice each. */
 struct cJSON *jc_app_telem_begin(struct jc_app *app, const char *event);
 void          jc_app_telem_end(struct jc_app *app, struct cJSON *o);
+
+/* def-415 (the decision of 2026-11-17, point 2): one `fence_unreadable` event
+ * for a value on a fence key that jichi could not read and therefore read as
+ * the fenced side. `key` is the key, `value` the value as written (cut, ASCII),
+ * `source` where it stood ("config" or "tool_arg"), `level` what the report's
+ * level did ("warn", "refuse"; "" where no level applies). The warning on
+ * stderr is for a person; an unattended run does not read it, and the count
+ * of these events over a long drive is what revisits the provisional default. */
+void jc_app_telem_fence_unreadable(struct jc_app *app, const char *key,
+                                   const char *value, const char *source,
+                                   const char *level);
+/* The same for the configuration's own keys (pathFence, selfReview), once per
+ * process: every key that holds an unreadable value, with the level given. */
+void jc_app_telem_config_fences(struct jc_app *app, const char *level);
 
 jc_status jc_app_read_file(struct jc_app *app, const char *path, char **out,
                            jc_size *len, struct jc_arena *a);

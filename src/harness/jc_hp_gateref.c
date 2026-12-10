@@ -211,23 +211,13 @@ gref_join_n(struct jc_sb *sb, const char *tok, size_t n)
 }
 
 /* --- the SELECTION (redfirst.sh:28-33, the reference's rules byte for byte) -
- *   :29  other = the first file NOT under tests/ or docs/internal/ (head -1);
  *   :31  drv   = the lines matching ^tests/smoke/[^/]+\.sh$ MINUS the lines
  *                matching /lib[^/]*\.sh$, /common[^/]*\.sh$, /run\.sh$ or
  *                /_<name>\.sh$ (the reference's two-grep form);
  *   :32  unit  = the FIRST line matching ^tests/test_[^/]+\.c$ (head -1);
  *   :56  the changed: list = ALL lines matching ^tests/test_ (tr '\n' ' ').
- * A commit is RED-FIRST iff other is empty AND (drv non-empty OR unit
- * non-empty). The file-list order is preserved.
+ * A commit is RED-FIRST iff (drv non-empty OR unit non-empty). The file-list order is preserved.
  * ----------------------------------------------------------------------- */
-
-/* :29 the exclusion: 1 when the line is NOT under tests/ or docs/internal/. */
-static int
-gref_file_is_other(const char *line)
-{
-    return !(strncmp(line, "tests/", 6) == 0 ||
-             strncmp(line, "docs/internal/", 14) == 0);
-}
 
 /* :31a the driver candidate: 1 when the line matches ^tests/smoke/[^/]+\.sh$
  * (a single component after tests/smoke/, ending in .sh). */
@@ -315,7 +305,6 @@ jc_gateref_select(const char *file_list, char *drivers_out, size_t drv_cap,
     struct jc_sb au;
     char fu[2048];
     const char *p;
-    int other = 0;
     int qual = 0;
 
     if (file_list == NULL || drivers_out == NULL ||
@@ -340,9 +329,6 @@ jc_gateref_select(const char *file_list, char *drivers_out, size_t drv_cap,
             }
             memcpy(buf, p, len);
             buf[len] = '\0';
-            if (gref_file_is_other(buf)) {
-                other = 1;
-            }
             if (gref_is_driver_path(buf) &&
                 !gref_driver_is_excluded(buf)) {
                 base = buf + len;
@@ -414,15 +400,21 @@ jc_gateref_select(const char *file_list, char *drivers_out, size_t drv_cap,
         }
         all_units_out[al] = '\0';
     }
-    *redfirst = (other == 0 && qual != 0) ? 1 : 0;
+    *redfirst = (qual != 0) ? 1 : 0;
     jc_sb_free(&drv);
     jc_sb_free(&au);
     return 0;
 }
 
-/* jc_gateref_driver_verdict (redfirst.sh:43-46). ok/no are the grep -c of
- * `^ok` / `^not ok`. SKIP: a skip line AND no == 0 AND ok == 0. RED: rc != 0
- * OR no > 0. GREEN: otherwise. */
+/* jc_gateref_driver_verdict (redfirst.sh:43-46, with INVALID added per C5b).
+ * ok/no are the grep -c of `^ok` / `^not ok`.
+ * Precedence: SKIP > INVALID > RED > GREEN.
+ * SKIP: a skip line AND no == 0 AND ok == 0.
+ * INVALID: no ok lines AND text contains `is not built` or `: not found`.
+ *   word_out = `INVALID (the fixture never ran: <m>)` where <m> = first
+ *   leftmost match of `[^ ]*(is not built|: not found)`.
+ * RED: rc != 0 OR no > 0.
+ * GREEN: otherwise. */
 int
 jc_gateref_driver_verdict(const char *text, int rc, char *word_out,
                           size_t word_cap, int *ok_out, int *no_out)
@@ -430,6 +422,7 @@ jc_gateref_driver_verdict(const char *text, int rc, char *word_out,
     int ok;
     int no;
     int n_w;
+    const char *match;
 
     if (text == NULL || word_out == NULL || ok_out == NULL || no_out == NULL ||
         word_cap == 0) {
@@ -437,12 +430,104 @@ jc_gateref_driver_verdict(const char *text, int rc, char *word_out,
     }
     ok = gref_count_prefix(text, "ok");
     no = gref_count_prefix(text, "not ok");
+
+    /* Precedence 1: SKIP (skip line AND no==0 AND ok==0). */
     if (gref_skip_match(text) && no == 0 && ok == 0) {
         n_w = jc_snprintf(word_out, word_cap, "SKIP");
         if (n_w < 0 || n_w >= (int)word_cap) {
             return -1;
         }
-    } else if (rc != 0 || no > 0) {
+        *ok_out = ok;
+        *no_out = no;
+        return 0;
+    }
+
+    /* Precedence 2: INVALID (no ok lines AND text contains `is not built`
+     * or `: not found`). */
+    if (ok == 0) {
+        /* Check for `is not built`. */
+        match = strstr(text, "is not built");
+        if (match != NULL) {
+            /* Extract first leftmost match of `[^ ]*(is not built|: not found)`. */
+            const char *start = match;
+            while (start > text && start[-1] != ' ' && start[-1] != '\t' &&
+                   start[-1] != '\n' && start[-1] != '\r') {
+                start--;
+            }
+            /* Compute length up to "is not built". */
+            {
+                const char *end = start;
+                while (end[0] != ' ' && end[0] != '\t' &&
+                       end[0] != '\n' && end[0] != '\r' &&
+                       end[0] != '\0' && end < match + 12) {
+                    end++;
+                }
+            }
+            /* Build the phrase: from start to end of "is not built". */
+            {
+                const char *phrase_end = match + 12;
+                size_t len = (size_t)(phrase_end - start);
+                if (len >= word_cap) {
+                    len = word_cap - 1;
+                }
+                memcpy(word_out, start, len);
+                word_out[len] = '\0';
+            }
+            n_w = (int)strlen(word_out);
+            /* Prepend "INVALID (the fixture never ran: " and append ")". */
+            {
+                char tmp[2048];
+                int n_t = jc_snprintf(tmp, sizeof tmp,
+                                      "INVALID (the fixture never ran: %s)",
+                                      word_out);
+                if (n_t < 0 || (size_t)n_t >= word_cap) {
+                    return -1;
+                }
+                memcpy(word_out, tmp, n_t + 1);
+            }
+            *ok_out = ok;
+            *no_out = no;
+            return 0;
+        }
+
+        /* Check for `: not found`. */
+        match = strstr(text, ": not found");
+        if (match != NULL) {
+            /* Extract first leftmost match of `[^ ]*(is not built|: not found)`. */
+            const char *start = match;
+            while (start > text && start[-1] != ' ' && start[-1] != '\t' &&
+                   start[-1] != '\n' && start[-1] != '\r') {
+                start--;
+            }
+            /* Build the phrase: from start to end of "not found". */
+            {
+                const char *phrase_end = match + 11;
+                size_t len = (size_t)(phrase_end - start);
+                if (len >= word_cap) {
+                    len = word_cap - 1;
+                }
+                memcpy(word_out, start, len);
+                word_out[len] = '\0';
+            }
+            /* Prepend "INVALID (the fixture never ran: " and append ")". */
+            {
+                char tmp[2048];
+                int n_t = jc_snprintf(tmp, sizeof tmp,
+                                      "INVALID (the fixture never ran: %s)",
+                                      word_out);
+                if (n_t < 0 || (size_t)n_t >= word_cap) {
+                    return -1;
+                }
+                memcpy(word_out, tmp, n_t + 1);
+            }
+            *ok_out = ok;
+            *no_out = no;
+            return 0;
+        }
+    }
+
+    /* Precedence 3: RED (rc != 0 OR no > 0). */
+    if (rc != 0 || no > 0) {
         n_w = jc_snprintf(word_out, word_cap, "RED");
         if (n_w < 0 || n_w >= (int)word_cap) {
             return -1;
@@ -530,6 +615,517 @@ jc_gateref_unit_verdict(const char *text, int rc, char *word_out,
     return 0;
 }
 
+/* --- the claim gate and outside-doc classifier (C1-C3) -------------------- */
+
+/* gref_pattern5_terminal (M1214-s4): the pattern-5 terminal word --
+ * `drivers?|cells?|tests?` (the reference's case: lower-case, `s` optional)
+ * ending at ANY non-alphabetic byte or end of string (the reference's
+ * `([^A-Za-z]|$)`, so a `.` or a `,` after the terminal is a valid end).
+ * 1 when q matches. */
+static int
+gref_pattern5_terminal(const char *q)
+{
+    int len;
+    const char *e;
+
+    if (q[0] == 'd' && q[1] == 'r' && q[2] == 'i' && q[3] == 'v' &&
+        q[4] == 'e' && q[5] == 'r') {
+        len = 6;
+    } else if (q[0] == 'c' && q[1] == 'e' && q[2] == 'l' && q[3] == 'l') {
+        len = 4;
+    } else if (q[0] == 't' && q[1] == 'e' && q[2] == 's' && q[3] == 't') {
+        len = 4;
+    } else {
+        return 0;
+    }
+    e = q + len;
+    if (e[0] == '\0' || !isalpha((unsigned char)e[0])) {
+        return 1; /* the shorter form, ended */
+    }
+    if (e[0] == 's' && (e[1] == '\0' || !isalpha((unsigned char)e[1]))) {
+        return 1; /* the -s form, ended */
+    }
+    return 0; /* an alphabetic continues the word: not a terminal here */
+}
+
+/* jc_gateref_claim (C1, redfirst.sh:68-70): 1 when the subject matches ANY of
+ * the five patterns (extended regex, any position). */
+int
+jc_gateref_claim(const char *subject)
+{
+    const char *p;
+
+    if (subject == NULL) {
+        return 0;
+    }
+
+    /* Pattern 1: `\(RED\)` -- literal `(RED)` or ` (RED)`. */
+    if (strstr(subject, "(RED)") != NULL) {
+        return 1;
+    }
+
+    /* Pattern 2: `RED FIRST`. */
+    if (strstr(subject, "RED FIRST") != NULL) {
+        return 1;
+    }
+
+    /* Pattern 3: `(^|[ (,])RED:` at start or after space/(/,. */
+    p = subject;
+    for (;;) {
+        if (*p == 'R') {
+            /* Check for RED: at this position, with boundary before. */
+            if ((p == subject || p[-1] == ' ' || p[-1] == '(' || p[-1] == ',') &&
+                p[0] == 'R' && p[1] == 'E' && p[2] == 'D' && p[3] == ':') {
+                return 1;
+            }
+        }
+        if (*p == '\0') {
+            break;
+        }
+        p++;
+    }
+
+    /* Pattern 4: `[Rr][Ee][Dd][- ][Ff][Ii][Rr][Ss][Tt](:| --|\))`. */
+    p = subject;
+    for (;;) {
+        if (tolower((unsigned char)p[0]) == 'r' &&
+            tolower((unsigned char)p[1]) == 'e' &&
+            tolower((unsigned char)p[2]) == 'd') {
+            /* Check for a single separator (either '-' or ' ') followed by FIRST. */
+            if ((p[3] == '-' || p[3] == ' ') &&
+                tolower((unsigned char)p[4]) == 'f' &&
+                tolower((unsigned char)p[5]) == 'i' &&
+                tolower((unsigned char)p[6]) == 'r' &&
+                tolower((unsigned char)p[7]) == 's' &&
+                tolower((unsigned char)p[8]) == 't') {
+                size_t after = 9;
+                /* Check the terminator: :, space-double-dash, or ). */
+                if (p[after] == ':' || p[after] == ')' ||
+                    (p[after] == ' ' && p[after+1] == '-' && p[after+2] == '-')) {
+                    return 1;
+                }
+            }
+        }
+        if (p[0] == '\0') {
+            break;
+        }
+        p++;
+    }
+
+    /* Pattern 5: prose form `(^|[ (,])RED ([A-Za-z0-9_.-]+ ){0,2}(drivers?|cells?|tests?)([^A-Za-z]|$)`. */
+    p = subject;
+    for (;;) {
+        if ((p == subject || p[-1] == ' ' || p[-1] == '(' || p[-1] == ',') &&
+            p[0] == 'R' &&
+            p[1] == 'E' &&
+            p[2] == 'D' &&
+            p[3] == ' ') {
+            /* We have RED followed by space; the reference's pattern is
+             * `(^|[ (,])RED ([A-Za-z0-9_.-]+ ){0,2}(drivers?|cells?|tests?)
+             * ([^A-Za-z]|$)`, so the terminal may follow with ZERO, one or
+             * two middle words. Check it at every step (M1214-s4: the port
+             * used to require 1-2). */
+            const char *q = p + 4;
+            int words = 0;
+
+            for (;;) {
+                /* The terminal check at this step (before consuming any
+                 * further middle word). */
+                if (q[0] != '\0' && gref_pattern5_terminal(q)) {
+                    return 1;
+                }
+                /* No more than {0,2} middle words. */
+                if (words >= 2) {
+                    break;
+                }
+                /* A middle word: [A-Za-z0-9_.-]+ followed by a space. */
+                {
+                    const char *w = q;
+                    while (q[0] != '\0' &&
+                           strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                  "abcdefghijklmnopqrstuvwxyz0123456789_-.",
+                                  q[0]) != NULL) {
+                        q++;
+                    }
+                    if (q == w || q[0] != ' ') {
+                        break; /* no word, or not followed by a space:
+                                 * not a valid middle word */
+                    }
+                    q++; /* skip the trailing space */
+                }
+                words++;
+            }
+        }
+        if (p[0] == '\0') {
+            break;
+        }
+        p++;
+    }
+
+    return 0;
+}
+
+/* The outside-doc classifier (C2/C3): a doc = `^(docs/.*|[^/]+)\.md$`. */
+int
+jc_gateref_file_is_doc(const char *path)
+{
+    size_t len;
+
+    if (path == NULL || path[0] == '\0') {
+        return 0;
+    }
+    len = strlen(path);
+
+    /* Must end with .md */
+    if (len < 4 || strncmp(path + len - 3, ".md", 3) != 0) {
+        return 0;
+    }
+
+    /* Pattern: docs/ followed by anything ending in .md */
+    if (strncmp(path, "docs/", 5) == 0) {
+        return 1;
+    }
+
+    /* Pattern: top-level *.md (no / in path before .md) */
+    {
+        const char *slash = strchr(path, '/');
+        if (slash == NULL) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+/* jc_gateref_notreplayed_line (C2, redfirst.sh:78). */
+int
+jc_gateref_notreplayed_line(const char *s8, int no, const char *nondoc_first3,
+                            const char *subj,
+                            char *line, size_t cap)
+{
+    if (s8 == NULL || nondoc_first3 == NULL || subj == NULL || line == NULL) {
+        return -1;
+    }
+    return jc_snprintf(line, cap, "%s NOT REPLAYED: the subject claims "
+                               "red-first, but the commit also changes %d "
+                               "file(s) outside tests/, docs/internal/ and "
+                               "the .md docs (%s) -- %s\n",
+                       s8, no, nondoc_first3, subj);
+}
+
+/* jc_gateref_withdocs_line (C3, redfirst.sh:84). */
+int
+jc_gateref_withdocs_line(const char *s8, int n_outs, const char *outs_first3,
+                         const char *subj,
+                         char *line, size_t cap)
+{
+    const char *ellipsis = (n_outs > 3) ? " ..." : "";
+    if (s8 == NULL || outs_first3 == NULL || subj == NULL || line == NULL) {
+        return -1;
+    }
+    return jc_snprintf(line, cap, "%s WITH DOCS: replayed as red-first; "
+                               "besides its tests it changes only .md docs "
+                               "(%s%s) -- %s\n",
+                       s8, outs_first3, ellipsis, subj);
+}
+
+/* jc_gateref_stageinvalid_line (C5a, redfirst.sh:96). */
+int
+jc_gateref_stageinvalid_line(const char *s8, const char *miss,
+                             const char *subj, const char *out,
+                             char *line, size_t cap)
+{
+    if (s8 == NULL || subj == NULL || out == NULL || line == NULL) {
+        return -1;
+    }
+    return jc_snprintf(line, cap, "%s INVALID: the build exited 0 but left "
+                               "no%s -- nothing observed (%s): see %s/%s-build.log\n",
+                       s8, miss, subj, out, s8);
+}
+
+/* jc_gateref_expected_bins (C5a, redfirst.sh:88-89). */
+int
+jc_gateref_expected_bins(const char *makefile_text, int shimmed,
+                         char *bins_out, size_t bins_cap)
+{
+    const char *p;
+
+    if (bins_out == NULL || bins_cap == 0) {
+        return -1;
+    }
+
+    if (shimmed) {
+        /* Shimmable surface: no missing-binary check. Return jichi only. */
+        if (bins_cap < sizeof "jichi") {
+            return -1;
+        }
+        memcpy(bins_out, "jichi", sizeof "jichi" - 1);
+        bins_out[sizeof "jichi" - 1] = '\0';
+        return 1;
+    }
+
+    if (makefile_text == NULL || makefile_text[0] == '\0') {
+        /* No Makefile, return jichi only. */
+        if (bins_cap < sizeof "jichi") {
+            return -1;
+        }
+        memcpy(bins_out, "jichi", sizeof "jichi" - 1);
+        bins_out[sizeof "jichi" - 1] = '\0';
+        return 1;
+    }
+
+    /* Check for ^HARNESS_BIN *= in makefile_text. */
+    p = makefile_text;
+    while (*p != '\0') {
+        /* Check for start of line: beginning or after newline. */
+        if (p == makefile_text || p[-1] == '\n') {
+            if (strncmp(p, "HARNESS_BIN", 11) == 0) {
+                const char *q = p + 11;
+                /* Skip spaces and tabs. */
+                while (*q == ' ' || *q == '\t') {
+                    q++;
+                }
+                if (*q == '=') {
+                    /* Found it. Return "jichi jichi-harness". */
+                    if (bins_cap < sizeof "jichi jichi-harness") {
+                        return -1;
+                    }
+                    memcpy(bins_out, "jichi jichi-harness",
+                           sizeof "jichi jichi-harness" - 1);
+                    bins_out[sizeof "jichi jichi-harness" - 1] = '\0';
+                    return 2;
+                }
+            }
+        }
+        if (*p == '\0' || *p == '\n') {
+            p++;
+        } else {
+            p++;
+        }
+    }
+
+    /* Not found. Return jichi only. */
+    if (bins_cap < sizeof "jichi") {
+        return -1;
+    }
+    memcpy(bins_out, "jichi", sizeof "jichi" - 1);
+    bins_out[sizeof "jichi" - 1] = '\0';
+    return 1;
+}
+
+/* gref_build_outside_files: given the file-list text (one path per line),
+ * build `outs` (all files NOT under tests/|docs/internal/, in order) into
+ * `outs_out` with capacity `outs_cap`. Returns 0 on success, -1 on OOM. */
+static int
+gref_build_outside_files(const char *file_list,
+                         char *outs_out, size_t outs_cap)
+{
+    struct jc_sb sb;
+    const char *p = file_list;
+
+    if (outs_out == NULL || outs_cap == 0) {
+        return -1;
+    }
+    outs_out[0] = '\0';
+    if (file_list == NULL || file_list[0] == '\0') {
+        return 0;
+    }
+    jc_sb_init(&sb);
+    while (*p != '\0') {
+        size_t len = 0;
+        while (p[len] != '\0' && p[len] != '\n') {
+            len++;
+        }
+        if (len > 0) {
+            char buf[2048];
+            size_t blen = len;
+            if (blen >= sizeof buf) {
+                blen = sizeof buf - 1;
+            }
+            memcpy(buf, p, blen);
+            buf[blen] = '\0';
+            /* A file is "other" if NOT under tests/ or docs/internal/ */
+            if (!(strncmp(buf, "tests/", 6) == 0 ||
+                  strncmp(buf, "docs/internal/", 14) == 0)) {
+                if (sb.len > 0) {
+                    if (jc_sb_append_char(&sb, ' ') != JC_OK) {
+                        jc_sb_free(&sb);
+                        return -1;
+                    }
+                }
+                if (jc_sb_append_n(&sb, buf, blen) != JC_OK) {
+                    jc_sb_free(&sb);
+                    return -1;
+                }
+            }
+        }
+        if (p[len] == '\n') {
+            p += len + 1;
+        } else {
+            break;
+        }
+    }
+    if (sb.data != NULL && sb.len > 0) {
+        size_t copy_len = sb.len;
+        if (copy_len >= outs_cap) {
+            copy_len = outs_cap - 1;
+        }
+        memcpy(outs_out, sb.data, copy_len);
+        outs_out[copy_len] = '\0';
+    } else {
+        outs_out[0] = '\0';
+    }
+    jc_sb_free(&sb);
+    return 0;
+}
+
+/* gref_count_nondoc_files: given the `outs` string (space-joined),
+ * count how many are NOT docs (not matching `^(docs/.*|[^/]+)\.md$`). */
+static int
+gref_count_nondoc_files(const char *outs)
+{
+    const char *p = outs;
+    int count = 0;
+
+    if (outs == NULL || outs[0] == '\0') {
+        return 0;
+    }
+    while (*p != '\0') {
+        const char *start;
+        /* Skip leading spaces */
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        /* Scan a token (filename) */
+        start = p;
+        while (*p != '\0' && *p != ' ') {
+            p++;
+        }
+        /* Check if this file is a doc */
+        {
+            size_t len = (size_t)(p - start);
+            char buf[2048];
+            size_t blen = len;
+            if (blen >= sizeof buf) {
+                blen = sizeof buf - 1;
+            }
+            memcpy(buf, start, blen);
+            buf[blen] = '\0';
+            /* A doc = `^(docs/.*|[^/]+)\.md$` */
+            {
+                size_t flen = strlen(buf);
+                if (flen < 4 || strncmp(buf + flen - 3, ".md", 3) != 0) {
+                    count++;  /* not a doc */
+                } else if (strncmp(buf, "docs/", 5) == 0) {
+                    /* docs/ followed by anything ending in .md - is a doc */
+                } else {
+                    /* top-level *.md - check no / before .md */
+                    const char *slash = strchr(buf, '/');
+                    if (slash != NULL) {
+                        count++;  /* has / before .md, not top-level */
+                    }
+                }
+            }
+        }
+    }
+    return count;
+}
+
+/* gref_first_nondoc: given the `outs` string, find the first nondoc file.
+ * Returns a pointer into `outs`, or NULL if none. */
+static const char *
+gref_first_nondoc(const char *outs)
+{
+    const char *p = outs;
+
+    if (outs == NULL || outs[0] == '\0') {
+        return NULL;
+    }
+    while (*p != '\0') {
+        const char *start;
+        /* Skip leading spaces */
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        /* Scan a token (filename) */
+        start = p;
+        while (*p != '\0' && *p != ' ') {
+            p++;
+        }
+        /* Check if this file is a doc */
+        {
+            size_t len = (size_t)(p - start);
+            char buf[2048];
+            size_t blen = len;
+            if (blen >= sizeof buf) {
+                blen = sizeof buf - 1;
+            }
+            memcpy(buf, start, blen);
+            buf[blen] = '\0';
+            {
+                size_t flen = strlen(buf);
+                if (flen < 4 || strncmp(buf + flen - 3, ".md", 3) != 0) {
+                    return start;  /* not a doc */
+                } else if (strncmp(buf, "docs/", 5) == 0) {
+                    /* docs/ followed by anything ending in .md - is a doc, continue */
+                } else {
+                    const char *slash = strchr(buf, '/');
+                    if (slash != NULL) {
+                        return start;  /* has / before .md, not top-level doc */
+                    }
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
+/* gref_truncate_to_3: given `input`, copy the first 3 tokens (space-joined)
+ * into `output` with capacity `out_cap`. Trailing space stripped. */
+static void
+gref_truncate_to_3(const char *input, char *output, size_t out_cap)
+{
+    const char *p = input;
+    char *out = output;
+    size_t out_left = out_cap > 0 ? out_cap - 1 : 0;
+    int tokens = 0;
+
+    if (out_cap == 0) {
+        output[0] = '\0';
+        return;
+    }
+    while (*p != '\0' && tokens < 3 && out_left > 0) {
+        /* Skip leading spaces */
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+        /* Copy a token */
+        while (*p != '\0' && *p != ' ' && out_left > 0) {
+            *out++ = *p++;
+            out_left--;
+        }
+        tokens++;
+        if (*p == ' ' && out_left > 0) {
+            *out++ = ' ';
+            out_left--;
+        }
+    }
+    /* Strip trailing space */
+    if (out > output && out[-1] == ' ') {
+        out--;
+    }
+    *out = '\0';
+}
+
 /* --- the LINE ASSEMBLERS (the reference's printf bytes) --------------------- */
 
 int
@@ -588,15 +1184,46 @@ jc_gateref_unit_line(const char *s8, const char *word, const char *sm,
 }
 
 int
-jc_gateref_summary_line(int n, int nr, int ng, int ns,
+jc_gateref_summary_line(int n, int nr, int ng, int ns, int ni,
+                        int nd, const char *dlist,
+                        int nn, const char *nlist,
                         char *line, size_t cap)
 {
     if (line == NULL) {
         return -1;
     }
-    return jc_snprintf(line, cap, "redfirst: %d red-first commit(s), %d "
-                               "red, %d green, %d skip\n",
-                       n, nr, ng, ns);
+    /* Build the dlist tail if nd > 0 */
+    if (nd > 0 && dlist != NULL && dlist[0] != '\0') {
+        return jc_snprintf(line, cap,
+                           "redfirst: %d red-first commit(s), %d red, %d "
+                           "green, %d skip, %d invalid; with docs beside the "
+                           "tests: %d: %s; not replayed: %d claimed red-first "
+                           "(a red-first subject on a commit that also changes "
+                           "a file outside tests/, docs/internal/ and the .md "
+                           "docs)%s%s\n",
+                           n, nr, ng, ns, ni, nd, dlist,
+                           nn, (nlist && nlist[0] != '\0') ? ": " : "",
+                           (nlist && nlist[0] != '\0') ? nlist : "");
+    }
+    /* Build the nlist tail if nn > 0 */
+    if (nn > 0 && nlist != NULL && nlist[0] != '\0') {
+        return jc_snprintf(line, cap,
+                           "redfirst: %d red-first commit(s), %d red, %d "
+                           "green, %d skip, %d invalid; with docs beside the "
+                           "tests: %d; not replayed: %d claimed red-first "
+                           "(a red-first subject on a commit that also changes "
+                           "a file outside tests/, docs/internal/ and the .md "
+                           "docs): %s\n",
+                           n, nr, ng, ns, ni, nd, nn, nlist);
+    }
+    /* No dlist, no nlist */
+    return jc_snprintf(line, cap,
+                       "redfirst: %d red-first commit(s), %d red, %d green, "
+                       "%d skip, %d invalid; with docs beside the tests: %d; "
+                       "not replayed: %d claimed red-first "
+                       "(a red-first subject on a commit that also changes a "
+                       "file outside tests/, docs/internal/ and the .md docs)\n",
+                       n, nr, ng, ns, ni, nd, nn);
 }
 
 int
@@ -1235,13 +1862,16 @@ jc_hp_gateref_run(const char *config_path,
     char line[GREF_LINE_MAX];
     char text[GREF_CAP_TEXT];
     char range[GREF_CAP_TEXT];
+    char dlist[GREF_CAP_TEXT] = "";
+    char nlist[GREF_CAP_TEXT] = "";
     const char *repo;
     const char *rr_t;
     const char *ur_t;
     const char *bt;
     const char *dt;
     const char *ut;
-    int n = 0, nr = 0, ng = 0, ns = 0;
+    int n = 0, nr = 0, ng = 0, ns = 0, ni = 0, nd = 0, nn = 0;
+    int dlist_len = 0, nlist_len = 0;
     int rc = 0;
 
     if (config_path == NULL) {
@@ -1456,6 +2086,7 @@ jc_hp_gateref_run(const char *config_path,
         while (tok[0] != '\0') {
             char csha[160];
             char files[GREF_CAP_TEXT];
+            char outs[8192];
             char s8[16];
             char subj[GREF_LINE_MAX];
             char drv[2048], fu[2048], au[2048];
@@ -1488,7 +2119,15 @@ jc_hp_gateref_run(const char *config_path,
             if (!is_ref) {
                 continue; /* :30/:33 not red-first */
             }
-            n++; /* :34 EVERY red-first commit, before the build */
+
+            /* C1-C3: the claim gate (other files must claim red-first) */
+            /* Compute outs (all files NOT under tests/|docs/internal/) */
+            if (gref_build_outside_files(files, outs, sizeof outs) != 0) {
+                rc = 1;
+                goto fail;
+            }
+
+            /* Step 2: Compute s8 and read the FULL subject NOW (before any branch prints) */
             n_s8 = jc_snprintf(s8, sizeof s8, "%.8s", csha);
             if (n_s8 < 0 || n_s8 >= (int)sizeof s8) {
                 rc = 1;
@@ -1497,6 +2136,141 @@ jc_hp_gateref_run(const char *config_path,
             if (gref_subject(repo, csha, (int)sizeof subj, subj) != 0) {
                 subj[0] = '\0';
             }
+
+            /* If there are outside files, check claim gate */
+            if (outs[0] != '\0') {
+                /* There are files outside tests/|docs/internal/
+                 * Check if subject claims red-first */
+                if (!jc_gateref_claim(subj)) {
+                    continue; /* SILENT skip: no claim, no line */
+                }
+                /* Subject claims; now check for NOT REPLAYED vs WITH DOCS */
+                {
+                    int nondoc_count = gref_count_nondoc_files(outs);
+                    const char *first_nondoc = gref_first_nondoc(outs);
+                    char first_nondoc_buf[2048];
+                    if (first_nondoc != NULL) {
+                        /* Extract first nondoc into buffer */
+                        const char *p = first_nondoc;
+                        size_t len = 0;
+                        while (p[len] != '\0' && p[len] != ' ') {
+                            len++;
+                        }
+                        if (len >= sizeof first_nondoc_buf) {
+                            len = sizeof first_nondoc_buf - 1;
+                        }
+                        memcpy(first_nondoc_buf, first_nondoc, len);
+                        first_nondoc_buf[len] = '\0';
+                    } else {
+                        first_nondoc_buf[0] = '\0';
+                    }
+                    if (nondoc_count > 0) {
+                        /* C2: NOT REPLAYED */
+                        char nondoc_first3[4096];
+                        gref_truncate_to_3(first_nondoc, nondoc_first3,
+                                           sizeof nondoc_first3);
+                        if (jc_gateref_notreplayed_line(s8, nondoc_count,
+                                                        nondoc_first3,
+                                                        subj, line,
+                                                        sizeof line) < 0) {
+                            rc = 1;
+                            goto fail;
+                        }
+                        (void)gref_record(&record, line);
+                        nn++;
+                        if (nondoc_count > 1) {
+                            char entry[256];
+                            int n_e = jc_snprintf(entry, sizeof entry,
+                                                  "%s (%s +%d)",
+                                                  s8, first_nondoc_buf,
+                                                  nondoc_count - 1);
+                            if (n_e < 0 || (size_t)n_e >= sizeof nlist) {
+                                rc = 1;
+                                goto fail;
+                            }
+                            /* M1214-s4: the ONE-SPACE join AT THE APPEND
+                             * (every entry after the first) -- the byte math
+                             * in the note (s4-C4). The space is one byte in
+                             * the same bound check. */
+                            if (nlist_len + (nlist_len > 0 ? 1 : 0) +
+                                (int)strlen(entry) < (int)sizeof nlist) {
+                                if (nlist_len > 0) {
+                                    nlist[nlist_len++] = ' ';
+                                }
+                                memcpy(nlist + nlist_len, entry, strlen(entry) + 1);
+                                nlist_len += strlen(entry);
+                            }
+                        } else {
+                            char entry[256];
+                            int n_e = jc_snprintf(entry, sizeof entry,
+                                                  "%s (%s)",
+                                                  s8, first_nondoc_buf);
+                            if (n_e < 0 || (size_t)n_e >= sizeof nlist) {
+                                rc = 1;
+                                goto fail;
+                            }
+                            /* M1214-s4: the ONE-SPACE join at the append,
+                             * as above (s4-C4). */
+                            if (nlist_len + (nlist_len > 0 ? 1 : 0) +
+                                (int)strlen(entry) < (int)sizeof nlist) {
+                                if (nlist_len > 0) {
+                                    nlist[nlist_len++] = ' ';
+                                }
+                                memcpy(nlist + nlist_len, entry, strlen(entry) + 1);
+                                nlist_len += strlen(entry);
+                            }
+                        }
+                        continue; /* NOT REPLAYED: skip rest */
+                    } else {
+                        /* C3: WITH DOCS (all other files are .md docs) */
+                        char outs_first3[4096];
+                        gref_truncate_to_3(outs, outs_first3,
+                                           sizeof outs_first3);
+                        /* n_outs = total outsider file count for the ellipsis */
+                        {
+                            int total_outs = 0;
+                            const char *p = outs;
+                            while (*p != '\0') {
+                                while (*p == ' ') p++;
+                                if (*p == '\0') break;
+                                while (*p != '\0' && *p != ' ') p++;
+                                total_outs++;
+                            }
+                            if (jc_gateref_withdocs_line(s8, total_outs,
+                                                         outs_first3,
+                                                         subj, line,
+                                                         sizeof line) < 0) {
+                                rc = 1;
+                                goto fail;
+                            }
+                            (void)gref_record(&record, line);
+                            nd++;
+                            {
+                                char entry[256];
+                                int n_e = jc_snprintf(entry, sizeof entry,
+                                                      "%s", s8);
+                                if (n_e < 0 || (size_t)n_e >= sizeof dlist) {
+                                    rc = 1;
+                                    goto fail;
+                                }
+                                /* M1214-s4: the dlist twin of the ONE-SPACE
+                                 * join at the append (s4-C5). */
+                                if (dlist_len + (dlist_len > 0 ? 1 : 0) +
+                                    (int)strlen(entry) < (int)sizeof dlist) {
+                                    if (dlist_len > 0) {
+                                        dlist[dlist_len++] = ' ';
+                                    }
+                                    memcpy(dlist + dlist_len, entry, strlen(entry) + 1);
+                                    dlist_len += strlen(entry);
+                                }
+                            }
+                            /* Fall through to normal red-first processing for driver handling */
+                        }
+                    }
+                }
+            }
+
+            n++; /* :34 EVERY red-first commit, before the build */
             /* :35 the checkout (ONE keyless git WRITE child); a fault is the
              * CHECKOUT FAILED line + the reference's continue. */
             {
@@ -1541,6 +2315,75 @@ jc_hp_gateref_run(const char *config_path,
                                                     line, sizeof line);
                     (void)gref_record(&record, line);
                     continue;
+                }
+            }
+            /* C5a: check for missing binaries (stage INVALID arm)
+             * Only for non-shimmable surface (shimmed = 0).
+             * Read the Makefile to determine which binaries are expected. */
+            {
+                char makefile[4096];
+                int shimmed = (rr_t != NULL || ur_t != NULL) ? 1 : 0;
+                char bins[256];
+                /* Read the Makefile if it exists */
+                makefile[0] = '\0';
+                if (shimmed == 0) {
+                    char makepath[2048];
+                    int n_mp = jc_snprintf(makepath, sizeof makepath, "%s/Makefile", jdir);
+                    if (n_mp > 0 && (size_t)n_mp < sizeof makepath) {
+                        FILE *mf = fopen(makepath, "rb");
+                        if (mf != NULL) {
+                            size_t rd = fread(makefile, 1, sizeof makefile - 1, mf);
+                            makefile[rd] = '\0';
+                            fclose(mf);
+                        }
+                    }
+                }
+                if (jc_gateref_expected_bins(makefile[0] != '\0' ? makefile : NULL, shimmed, bins, sizeof bins) <= 0) {
+                    /* On OOM, treat as error */
+                    rc = 1;
+                    goto fail;
+                }
+                if (shimmed == 0) {
+                    /* Check each expected binary exists */
+                    char miss[1024];
+                    miss[0] = '\0';
+                    /* Build path for jichi */
+                    {
+                        char jichi_path[2048];
+                        if (jc_snprintf(jichi_path, sizeof jichi_path,
+                                        "%s/jichi", jdir) < 0 ||
+                            access(jichi_path, X_OK) != 0) {
+                            if (miss[0] != '\0') {
+                                jc_snprintf(miss + strlen(miss), sizeof miss - strlen(miss), " jichi");
+                            } else {
+                                memcpy(miss, " jichi", sizeof " jichi");
+                            }
+                        }
+                    }
+                    /* jichi-harness only if "jichi jichi-harness" */
+                    if (strstr(bins, "jichi-harness") != NULL) {
+                        char jh_path[2048];
+                        if (jc_snprintf(jh_path, sizeof jh_path,
+                                        "%s/jichi-harness", jdir) < 0 ||
+                            access(jh_path, X_OK) != 0) {
+                            if (miss[0] != '\0') {
+                                jc_snprintf(miss + strlen(miss), sizeof miss - strlen(miss), " jichi-harness");
+                            } else {
+                                memcpy(miss, " jichi-harness", sizeof " jichi-harness");
+                            }
+                        }
+                    }
+                    if (miss[0] != '\0') {
+                        /* C5a: stage INVALID */
+                        if (jc_gateref_stageinvalid_line(s8, miss, subj, odir,
+                                                        line, sizeof line) < 0) {
+                            rc = 1;
+                            goto fail;
+                        }
+                        (void)gref_record(&record, line);
+                        ni++;
+                        continue; /* INVALID: skip driver/unit checks */
+                    }
                 }
             }
             /* :39-48 the DRIVER loop. */
@@ -1592,8 +2435,12 @@ jc_hp_gateref_run(const char *config_path,
                         rc = 1;
                         goto fail;
                     }
+                    /* INVALID verdict is handled in the driver line output,
+                     * but we still count based on verdict word */
                     if (gref_skip_match(text) && no == 0 && ok == 0) {
                         ns++;
+                    } else if (strncmp(w, "INVALID", 7) == 0) {
+                        ni++;
                     } else if (drc != 0 || no > 0) {
                         nr++;
                     } else {
@@ -1651,7 +2498,8 @@ jc_hp_gateref_run(const char *config_path,
         }
     }
     /* :59 the summary (the record's last line before `records:`). */
-    if (jc_gateref_summary_line(n, nr, ng, ns, line, sizeof line) < 0) {
+    if (jc_gateref_summary_line(n, nr, ng, ns, ni, nd, dlist, nn, nlist,
+                                line, sizeof line) < 0) {
         rc = 1;
         goto fail;
     }

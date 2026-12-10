@@ -73,6 +73,7 @@
 
 #include "jc_mem.h"
 #include "jc_platform.h"
+#include "jc_path.h"   /* jc_self_exe: the harness's own path */
 #include "jc_proc.h"
 #include "jc_snprintf.h"
 #include "jc_str.h"    /* struct jc_sb, jc_sb_init / jc_sb_free */
@@ -86,7 +87,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>   /* readlink */
+#include <unistd.h>   /* getcwd */
 
 /* Paths hang off the config's dir / the recs dir; the same bound M1056
  * (jc_harness_push.c), the fetch, and the drive use. */
@@ -168,18 +169,15 @@ cut_copy(char *dst, size_t cap, const char *s)
     dst[n] = '\0';
 }
 
-/* The harness's own executable path (readlink /proc/self/exe, the M1053
+/* The harness's own executable path (jc_self_exe, the M1053
  * idiom). Returns 1 on success, 0 on failure. (M1056's self_exe shape.) */
 static int
 self_exe(char *out, size_t cap)
 {
     char buf[PATH_CAP];
-    ssize_t n;
-    n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-    if (n <= 0 || n >= (ssize_t)sizeof buf) {
+    if (jc_self_exe(buf, sizeof buf) != JC_OK) {
         return 0;
     }
-    buf[n] = '\0';
     if (jc_snprintf(out, cap, "%s", buf) >= (int)cap) {
         return 0;
     }
@@ -698,12 +696,27 @@ records_key_scan(const char *recs, const char *stored_url, const char *br,
             oargv[0] = (char *)"cat-file";
             oargv[1] = (char *)"-p";
             oargv[2] = oid;
+            /* The read's cap is the file versions' (64 MiB), not the
+             * listings' 8 MiB: a commit with a long message or a directory
+             * with very many entries is read whole up to there, and one
+             * that is larger refuses (2026-12-04: at 8 MiB and with no
+             * question asked, a commit of 9 MiB with a secret in its last
+             * line went out). */
             orc = git_sb(&ob, recs, e_global, e_system, oargv, 3, NULL,
-                         PUSH_OUT_CAP);
+                         PUSH_BLOB_CAP);
             if (orc != 0) {
                 rrefuse("the key scan: the pushed object %.*s could not be "
                         "read (cat-file rc=%d); the records push is refused "
                         "(fail-closed)", REC_SHA8(oid), oid, orc);
+                jc_sb_free(&ob);
+                return 1;
+            }
+            if (jc_hp_capture_cut(&ob, (jc_size)PUSH_BLOB_CAP)) {
+                rrefuse("the key scan: the pushed commit or directory %.*s "
+                        "is larger than the scan reads (%d MiB or more); "
+                        "the records push is refused (fail-closed: the part "
+                        "past the cut would go out unscanned)",
+                        REC_SHA8(oid), oid, PUSH_BLOB_CAP / (1024 * 1024));
                 jc_sb_free(&ob);
                 return 1;
             }
@@ -747,8 +760,22 @@ records_key_scan(const char *recs, const char *stored_url, const char *br,
              * jc_hp_bytes_contains is safe over a NULL/0-byte haystack
              * (returns 0 for the needle >= 12 bytes), so the check below
              * still runs. */
-            if (jc_hp_blob_read(&blob, recs, e_global, e_system,
-                                bl.shas[matched], &brc) != 0) {
+            int rd;
+            rd = jc_hp_blob_read(&blob, recs, e_global, e_system,
+                                 bl.shas[matched], &brc);
+            if (rd == 2) {
+                /* The records have no size limit ("large by design"), and
+                 * the scan has one: what it cannot read whole it does not
+                 * let out. */
+                rrefuse("the key scan: the records file version %s (%s) is "
+                        "larger than the scan reads (%d MiB or more); the "
+                        "records push is refused (fail-closed: the part past "
+                        "the cut would go out unscanned)", bl.shas[matched],
+                        bl.paths[matched], PUSH_BLOB_CAP / (1024 * 1024));
+                jc_sb_free(&blob);
+                return 1;
+            }
+            if (rd != 0) {
                 char cut[224];
                 cut_copy(cut, sizeof cut, blob.data);
                 rrefuse("the key scan: the records file version %s (%s) could "
@@ -888,8 +915,8 @@ jc_harness_push_records_run(const char *config_path, const char *positional,
      * fetch, the key-scan ls-remote, and the push all name the credential
      * helper by its absolute path (M1056's P1 fix). */
     if (!self_exe(harness_path, sizeof harness_path)) {
-        rrefuse("could not resolve the harness's own path (readlink "
-                "/proc/self/exe failed); the records push cannot name the "
+        rrefuse("could not resolve the harness's own path (jc_self_exe "
+                "failed); the records push cannot name the "
                 "credential helper; refused");
         return 1;
     }

@@ -22,7 +22,7 @@
 # --dump-requests collides by name across the forked parallel child.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 7
+t_plan 8
 smoke_home
 
 REFUSAL="tool disabled in read-only mode"
@@ -161,6 +161,7 @@ EOF
 mm_start_unbounded "$tmpC/r.mm" "$tmpC/cap"
 write_config "$tmpC/config.json" "$MM_PORT"
 (cd "$wsC" && with_deadline 120 "$BIN" --config "$tmpC/config.json" --no-session \
+    --log "$tmpC/t.jsonl" \
     --auto -p "Delegate a read-only review of guarded.txt, then note it done." \
     < /dev/null > "$tmpC/out" 2> "$tmpC/err"); rcC=$?
 mm_stop
@@ -171,6 +172,18 @@ elif cmp -s "$wsC/guarded.txt" "$tmpC/guarded.orig" && grep -q "$REFUSAL" "$tmpC
     t_ok "C subagent: {\"readonly\": \"ture\"} gives a read-only child (guarded.txt unchanged, the refusal on the wire)"
 else
     t_fail "C subagent: {\"readonly\": \"ture\"} gave a WRITABLE child: guarded.txt now reads '$(head_bytes 40 "$wsC/guarded.txt" | tr -d '\n')'"
+fi
+
+# C2 (def-415, the telemetry event): the same run's log records that a fence key
+# in a MODEL's tool arguments held a value jichi could not read. The decision of
+# 2026-11-17 asks for the event "in every mode", and a model's argument is the
+# one writer no warning on stderr ever reaches.
+_lC=$(grep '"event": *"fence_unreadable"' "$tmpC/t.jsonl" 2>/dev/null | head -1)
+if printf '%s' "$_lC" | grep -q '"key": *"readonly"' && printf '%s' "$_lC" | grep -q '"source": *"tool_arg"' \
+   && printf '%s' "$_lC" | grep -q 'ture'; then
+    t_ok "C2 the log holds a fence_unreadable event for the model's {\"readonly\": \"ture\"}: the key, the value and the source tool_arg"
+else
+    t_fail "C2 no fence_unreadable event with key readonly, the value and source tool_arg in the run's telemetry: $(printf '%s' "$_lC" | head_bytes 200) ($(grep -c . "$tmpC/t.jsonl" 2>/dev/null) line(s) in the log)"
 fi
 
 t_done

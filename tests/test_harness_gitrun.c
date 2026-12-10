@@ -15,12 +15,24 @@
  * ASan stack-buffer-overflow in the argv build, and rc != -1) and a
  * representative caller shape (args[16], total 38: still ALLOWED, reaches
  * the spawn).
+ *
+ * M1276 (card [213]) adds two cells for the err_line first-non-empty-line
+ * loop: its `line_start` is an ABSOLUTE offset into the capture, but the
+ * skip and the copy index `p` (which already points at the line start)
+ * with it, so the offset is DOUBLED whenever the capture starts with a
+ * blank line. The cells drive the loop through REAL git: in a throwaway
+ * repo `git log --pretty=format:%nMARKER` emits "\nMARKER" (verified
+ * byte-for-byte: 0a 4d 41 4d 4b 45 52), so the first line is blank; the
+ * loop must return "MARKER" (RED pre-fix: "ARKER"). A three-blank form
+ * (format:%n%n%nMARKER -> "\n\n\nMARKER") pins the per-blank-line drift.
  */
 
 #include "jc_test.h"
 #include "jc_snprintf.h"
 #include "jc_harness_push.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -40,6 +52,8 @@ test_harness_gitrun(void)
     const char *wd;
     int i;
     int rc;
+    char repo_cmd[1024];
+    char repo[512];
 
     for (i = 0; i < 4; i++) {
         jc_snprintf(cred[i], sizeof cred[i],
@@ -75,6 +89,64 @@ test_harness_gitrun(void)
     rc = jc_hp_git_run(NULL, wd, cred_flags, 4, NULL, 0,
                        args, 16, 64, out, err_line);
     JC_CHECK(rc != -1);
+
+    /* Calls 3 and 4 (M1276, card [213]) -- the err_line first-non-empty-line
+     * loop's DOUBLED offset. `line_start` is the ABSOLUTE offset of `p` in
+     * the capture, but the skip and the copy index `p` (whose base is ALREADY
+     * that offset) with it, so byte s of a line is read from
+     * cap.data[2*line_start + s]. With no leading blank, line_start == 0 and
+     * 2*0 == 0 -- every caller has been green; with a leading blank, the
+     * first non-empty line is read one byte PAST its start ("ARKER", not
+     * "MARKER"). The loop is driven through REAL git: in a throwaway repo
+     * with one commit, `git log --pretty=format:%nMARKER` emits the 7 bytes
+     * 0a 4d 41 4d 4b 45 52 ("\nMARKER", verified with od -c) -- line 0 blank,
+     * line 1 the marker; the loop must return "MARKER". */
+    if (system("command -v git >/dev/null 2>&1") != 0) {
+        (void)jc_test_rm_rf(wd);
+        printf("  (skipping M1276 err_line cells: no git)\n");
+        return;
+    }
+    jc_snprintf(repo, sizeof repo, "%s/m1276repo", wd);
+    jc_snprintf(repo_cmd, sizeof repo_cmd,
+                "mkdir -p %s && git -c user.email=a@b -c user.name=a init -q %s "
+                "&& git -C %s -c user.email=a@b -c user.name=a "
+                "commit -q --allow-empty -m one",
+                repo, repo, repo);
+    if (system(repo_cmd) != 0) {
+        (void)jc_test_rm_rf(wd);
+        return;
+    }
+    {
+        const char *a1[2];
+        a1[0] = "log";
+        a1[1] = "--pretty=format:%nMARKER";
+        memset(out, 0xBB, sizeof out);
+        memset(err_line, 0xCC, sizeof err_line);
+        rc = jc_hp_git_run(NULL, repo, NULL, 0, NULL, 0, a1, 2, 64, out,
+                           err_line);
+        JC_CHECK(rc == 0);
+        JC_CHECK(out[0] == '\n');   /* the first byte IS the blank line */
+        JC_CHECK_STR(err_line, "MARKER");
+    }
+    /* Call 4 -- the multi-blank form: `format:%n%n%nMARKER` emits
+     * 0a 0a 0a 4d 41 4d 4b 45 52 (three blank lines, verified with od -c);
+     * pre-fix the drift (line_start 3, but read from p[3] = data[6]) makes
+     * err_line "KER", post-fix the loop skips all three blanks and returns
+     * "MARKER". */
+    {
+        const char *a3[2];
+        a3[0] = "log";
+        a3[1] = "--pretty=format:%n%n%nMARKER";
+        memset(out, 0xBB, sizeof out);
+        memset(err_line, 0xCC, sizeof err_line);
+        rc = jc_hp_git_run(NULL, repo, NULL, 0, NULL, 0, a3, 2, 64, out,
+                           err_line);
+        JC_CHECK(rc == 0);
+        JC_CHECK(out[0] == '\n');
+        JC_CHECK(out[1] == '\n');
+        JC_CHECK(out[2] == '\n');
+        JC_CHECK_STR(err_line, "MARKER");
+    }
 
     (void)jc_test_rm_rf(wd);
 }

@@ -56,7 +56,7 @@ GATEWAY='api\.hrz\.uni-giessen\.de'
 # subject is history. src/ has its OWN check below (5) -- this comment used to
 # say "NOT src/ -- jichi's own code names no model id", and that was false when
 # it was written: src/config/jc_config.c named `claude-opus-4-8` and
-# api.anthropic.com as the built-in defaults, so a fresh install with no config
+# that vendor's host as the built-in defaults, so a fresh install with no config
 # resolved to a priced frontier model. An exclusion justified by an unverified
 # claim is how a lint misses the thing it was written for (M709).
 FILES=$(ls tests/bench/craft_ab/*.py tests/bench/*.py scripts/*.sh 2>/dev/null)
@@ -137,7 +137,7 @@ fi
 
 # ---- 5: jichi's own code names no vendor model id and no vendor endpoint ----
 # THE DEFECT THIS EXISTS FOR (M709). `default_model()` returned
-# `claude-opus-4-8`, `jc_config_default_base()` returned `https://api.anthropic.com`,
+# `claude-opus-4-8`, `jc_config_default_base()` returned that vendor's host,
 # and the provider fell back to "anthropic" -- so `jichi doctor` on a machine
 # with no config at all reported a priced Anthropic model as the active one.
 # M505 found this, warned about it, and deliberately left it; the operator found
@@ -195,9 +195,13 @@ fi
 _pm_eplist=$(for f in $_pm_files; do
                  _pm_strip "$f" | "$G" -qE "$VENDOR_EP" && printf '%s ' "$f"
              done)
-_pm_epwant="src/config/jc_config.c src/provider/jc_provider_anthropic.c src/provider/jc_provider_openai.c "
+# 2026-11-28: jichi names no company's address any more. The resolver's default
+# and the two backends' own fallbacks are gone; what is left in jc_config.c is the
+# table of vendor HOST NAMES that `doctor` needs to warn when a variable named for
+# one vendor is sent to another host. One file, and a second is a new fallback.
+_pm_epwant="src/config/jc_config.c "
 if [ "$_pm_eplist" = "$_pm_epwant" ]; then
-    t_ok "vendor endpoints appear only in the resolver and the two provider backends"
+    t_ok "a vendor's host is named in one file only: the table doctor's key warning needs"
 else
     t_fail "the set of files naming a vendor endpoint changed.
   found: ${_pm_eplist:-none}

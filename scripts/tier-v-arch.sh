@@ -92,6 +92,26 @@ DRIVE=0; LIVE_PORT="1234"; LIVE_MODEL="local"
 # g/gl: there is no guest to reach, so it calls the task functions directly.
 . "$(dirname "$0")/_rig_live.sh"
 
+# rig_first_error FILE [N] -- the first N (default 1) lines of a build log that
+# ARE diagnostics. `grep 'error' log | head -1` printed the compile COMMAND,
+# because every compile line carries `-Werror`; the row then showed a command
+# where its error should be (the review of 2026-11-24, P85; supervisor/0066).
+# The forms: the compiler's `file:line:col: error:` (and `: fatal error:`), the
+# linker's `ld.lld: error:` and `ld: error:`, an `undefined reference`, and a
+# bare `error:` at a line start. If none is there, make's own `***` line.
+rig_first_error() {
+    _fe_n="${2:-1}"
+    _fe_o=$(grep -E ': (fatal )?error:|^(ld\.lld|ld|zig): error:|^error:|undefined reference to|undefined symbol:' "$1" 2>/dev/null | head -"$_fe_n")
+    [ -n "$_fe_o" ] || _fe_o=$(grep -E '^make(\[[0-9]+\])?: \*\*\*' "$1" 2>/dev/null | head -1)
+    printf '%s\n' "$_fe_o"
+}
+
+# rig_first_diag FILE [N] -- the same for warnings too: `: warning:` beside the
+# error forms. For the "builds but not warning-free" row.
+rig_first_diag() {
+    grep -E ': (fatal )?(error|warning):|^(ld\.lld|ld|zig): (error|warning):|^error:|undefined reference to|undefined symbol:' "$1" 2>/dev/null | head -"${2:-6}"
+}
+
 # P6b (M1166): classify a run_tests log, as a function that takes the log FILE.
 # Echoes exactly one of: ok (a '<N> checks, 0 failures' marker), failed (a
 # '<N> checks, <M> failures' marker with M>0), ran-nosummary (the log is
@@ -425,8 +445,8 @@ drive_row() {
     # broke, and passing the flag here would hide it.
     if ! (cd "$_dr_w" && make CC="zig cc -target $_dr_t" \
             CURL_CFLAGS="-I$_dr_p/include" CURL_PC_LIBS="-L$_dr_p/lib -lcurl" \
-            LDFLAGS=-static WERROR=1 jichi >live-build.log 2>&1); then
-        bad "$_dr_t: curl-enabled build FAILED -- $( (cd "$_dr_w" && grep 'error' live-build.log | head -1 | cut -c1-70) )"
+            LDFLAGS=-static WERROR=1 ${_opt:-} jichi >live-build.log 2>&1); then
+        bad "$_dr_t: curl-enabled build FAILED -- $(rig_first_error "$_dr_w/live-build.log" | cut -c1-160)"
         return
     fi
 
@@ -505,6 +525,28 @@ for line in $(printf '%s\n' "$TARGETS" | tr ' ' '@'); do
     esac
     [ "$_envbad" -eq 0 ] || note "  ^ subprocess tests cannot run here; suite failures are the ENVIRONMENT'S"
 
+    # A SECOND probe, of the COMPILER this time (the review of 2026-11-24, P85):
+    # does it pass the first variadic double correctly at -O0? zig 0.17.1 for
+    # big-endian ARM hard-float does not (scripts/vadouble.c has the account),
+    # and jichi's default build passes no -O. Measured, not assumed, per target
+    # and per run, so that a zig which fixes it is seen: when the probe says
+    # WRONG, this row is built with OPT=-O2, at which the same compiler is
+    # right, and the row says so. The hard-float ABI stays under test.
+    _vad="probe-not-built"
+    if zig cc -target "$t" -O0 -static -o "$W/vadouble" "$REPO/scripts/vadouble.c" >/dev/null 2>&1; then
+        _vad=$( (cd "$W" && ./vadouble 2>&1 | tr '\n' ' ') )
+        [ -n "$_vad" ] || _vad="probe-produced-nothing"
+    fi
+    _opt=""
+    case "$_vad" in
+        *WRONG*)
+            _opt="OPT=-O2"
+            note "  toolchain probe: the first variadic double is passed WRONG at -O0 -- a compiler bug, not jichi's"
+            note "  ^ this row is built with OPT=-O2, where the same compiler is right" ;;
+        *ok*)   note "  toolchain probe: first variadic double ok at -O0" ;;
+        *)      note "  toolchain probe: $_vad (not judged; the row is built as usual)" ;;
+    esac
+
     # WERROR=1 first, because zero warnings is the project standard on EVERY
     # translation unit. If that fails, retry without it -- the distinction
     # between "warns" and "will not compile" is the whole finding.
@@ -518,19 +560,19 @@ for line in $(printf '%s\n' "$TARGETS" | tr ' ' '@'); do
     #    /lib/ld-musl-<arch>.so.1 by default, which does not exist on this host,
     #    and binfmt+qemu-user then cannot run it. Static is also what makes the row
     #    honest: nothing from the host leaks in.
-    _mk="make CC=zig_cc HAVE_CURL= LDFLAGS=-static run_tests jichi"
+    _mk="make CC=zig_cc HAVE_CURL= LDFLAGS=-static${_opt:+ $_opt} run_tests jichi"
     _t0=$(date +%s)
-    if (cd "$W" && make CC="zig cc -target $t" HAVE_CURL= LDFLAGS=-static WERROR=1 run_tests jichi >build.log 2>&1); then
+    if (cd "$W" && make CC="zig cc -target $t" HAVE_CURL= LDFLAGS=-static WERROR=1 $_opt run_tests jichi >build.log 2>&1); then
         _secs=$(( $(date +%s) - _t0 ))
         ok "$t: WERROR=1 cross-build clean (${_secs}s)"
         _werror=clean
-    elif (cd "$W" && make CC="zig cc -target $t" HAVE_CURL= LDFLAGS=-static run_tests jichi >build2.log 2>&1); then
+    elif (cd "$W" && make CC="zig cc -target $t" HAVE_CURL= LDFLAGS=-static $_opt run_tests jichi >build2.log 2>&1); then
         bad "$t: builds but NOT warning-free -- first diagnostics:"
-        (cd "$W" && grep -E 'error|warning' build.log 2>/dev/null | head -6) | tee -a "$RESULTS"
+        rig_first_diag "$W/build.log" 6 | tee -a "$RESULTS"
         _werror=warns
     else
         bad "$t: cross-build FAILED -- first diagnostics:"
-        (cd "$W" && grep -E 'error:|error ' build2.log build.log 2>/dev/null | head -8) | tee -a "$RESULTS"
+        { rig_first_error "$W/build2.log" 8; rig_first_error "$W/build.log" 8; } | head -8 | tee -a "$RESULTS"
         [ "$KEEP" -eq 1 ] || rm -rf "$W"
         continue
     fi

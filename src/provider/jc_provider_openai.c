@@ -397,7 +397,7 @@ static void oa_on_event(struct jc_provider *self,
     }
     root = cJSON_Parse(ev->data);
     if (root == NULL) {
-        /* M909: an `event: error` whose data is not JSON is still an error */
+        /* M914: an `event: error` whose data is not JSON is still an error */
         if (ev->event != NULL && strcmp(ev->event, "error") == 0) {
             jc_prov_set_stream_error(s, ev->data);
             jc_prov_flush(s, out);
@@ -417,7 +417,7 @@ static void oa_on_event(struct jc_provider *self,
         }
         return;
     }
-    /* M909: an error inside the stream fails the call; it is not the answer.
+    /* M914: an error inside the stream fails the call; it is not the answer.
      * The message sits at error.message (OpenAI, LM Studio's stream), or the
      * error IS the message (LM Studio's non-streamed body), or at the top. */
     if (cJSON_GetObjectItem(root, "error") != NULL ||
@@ -584,7 +584,7 @@ struct jc_provider *jc_provider_openai_create(const struct jc_model_cfg *model)
     }
     jc_prov_state_init(s);
 
-    base = (model->api_base != NULL) ? model->api_base : "https://api.openai.com";
+    base = (model->api_base != NULL) ? model->api_base : "";   /* the factory refuses NULL */
     if (strstr(base, "/v1") != NULL) {
         jc_snprintf(s->endpoint, sizeof(s->endpoint),
                     "%s/chat/completions", base);

@@ -25,13 +25,15 @@
 #                   directions, each with a control proving the other branch still
 #                   works. Plus the board's damaged-file refusal, which is the
 #                   same family: a file that could not be READ must not be
-#                   overwritten.
+#                   overwritten. Plus, since 2026-12-04, the same question one
+#                   level down (check 9): in a file that holds a key twice,
+#                   `config set` must change the MEMBER a read returns.
 #   NOT checked  -- other one-of-two readers. `~/.jichi.env` vs the environment,
 #                   and the session store's naming, were not examined; if a third
 #                   instance turns up it belongs here.
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 8
+t_plan 9
 smoke_home
 
 # The config-precedence checks need the AMBIENT project-config path live, so they
@@ -137,6 +139,27 @@ if [ "$before" = "$after" ] && grep -q 'refusing to save' "$bw/out"; then
 else
     t_fail "a damaged board was overwritten ($before -> $after bytes), destroying
  the cards still in it: $(tail -c 200 "$bw/out")"
+fi
+
+# --- 9: config set changes the member a READ returns ------------------------
+# A config file may hold a key twice (a merge by hand, an editor's paste), and
+# every read returns the last one. `config set` replaced the FIRST: it printed
+# "set snapshots = true", exited 0, and `config show` still said off. Measured
+# on master a0578ec14, 2026-12-04; found by the JSON course's review (chapter 5).
+dw=$(smoke_tmp)
+printf '%s\n' '{"configEditable": true, "snapshots": false, "snapshots": false,' \
+    ' "models":[{"name":"m","provider":"openai","model":"x","apiBase":"http://127.0.0.1:9/v1","roles":["chat"]}]}' \
+    > "$dw/c.json"
+(cd "$dw" && with_deadline 30 "$BIN" --config "$dw/c.json" config set snapshots true) > "$dw/out" 2>&1
+drc=$?
+(cd "$dw" && with_deadline 30 "$BIN" --config "$dw/c.json" config show) > "$dw/show" 2>&1
+if [ "$drc" -ne 0 ]; then
+    t_fail "config set on a file holding the key twice failed (rc=$drc): $(tail -c 200 "$dw/out")"
+elif grep -Eq '^snapshots: +on' "$dw/show"; then
+    t_ok "config set on a key the file holds twice changes the member a read returns (config show says on)"
+else
+    t_fail "config set said \"$(head_bytes 60 "$dw/out")\" and exited 0, and config show still
+ says: $(grep -i '^snapshots' "$dw/show" | head_bytes 60) -- the replace changed a member no read returns"
 fi
 
 t_done

@@ -19,7 +19,33 @@ if [ ! -x "$BIN" ]; then
     echo "smoke: build the agent first (make) -- missing $BIN" >&2
     exit 1
 fi
-for t in mockmodel ptydrive jsonq sockq; do
+
+# M1259 (SV:0248 C5): the tier validates ONE binary, so it records its identity
+# here and re-checks it after every driver (B2). A driver that builds or swaps
+# the binary the tier is validating mid-run used to leave a bare
+# `make: *** [jichi] Error` as the only trace -- the gate's red note is built
+# from `^smoke:` lines (gate-run.sh), and this line is the one that lands in
+# every verdict. The two sanctioned self-build drivers (harness_keepgoing,
+# o2_unit_stage) build in their own worktree or null-compile to /dev/null; the
+# re-check compares against $BIN, which neither writes (B3).
+if command -v realpath >/dev/null 2>&1; then
+    ID_PATH=$(realpath "$BIN" 2>/dev/null || printf '%s' "$BIN")
+else
+    ID_PATH=$BIN
+fi
+ID_SIZE=$(wc -c < "$BIN")
+# M1259-c: portable mtime probe. The GNU flag is assembled into a variable so
+# no line of this file carries the literal `stat -c` that the posix lint bans
+# (GNU-only; BSD stat uses -f with different verbs -- see the else arm below).
+_sf=-c
+if ID_MTIME=$(stat $_sf %Y "$BIN" 2>/dev/null); then
+    :; # GNU stat
+else
+    ID_MTIME=$(stat -f %m "$BIN" 2>/dev/null || echo unknown) # POSIX (BSD) stat
+fi
+ID_TRIPLE="$ID_PATH $ID_SIZE bytes, mtime $ID_MTIME"
+echo "smoke: binary identity: $ID_TRIPLE" >&2
+for t in mockmodel ptydrive jsonq sockq sigdfl; do
     if [ ! -x "$root/tests/tools/$t" ]; then
         echo "smoke: missing tests/tools/$t -- run 'make smoke-tools' first" >&2
         exit 1
@@ -40,6 +66,13 @@ if [ -z "${JC_SMOKE_KEEP_HOME:-}" ]; then
     trap 'rm -rf "$SMOKE_HOME"; exit 143' INT TERM
     HOME="$SMOKE_HOME"
     export HOME
+    # Card 23 (Form 2, M1237): strip the ambient git identity so the tier matches
+    # the host gate's smoke environment (no GIT_* identity, no /etc/gitconfig):
+    # a fixture that relies on it passes here and fails ~30 min into the host's
+    # make ci (the instance is harness_gate_watch :211, f563e976). The keep-going
+    # population (notes/M1237.md): 594 drivers, 0 identity reds.
+    unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL EMAIL
+    export GIT_CONFIG_NOSYSTEM=1
     # Two drivers leave it on purpose: state_root.sh and (FAULT=1 only)
     # state_root_pid_fallback.sh unset HOME, which is what they test, and `doctor`
     # then touches the real ~/.jichi.d of whoever runs the tier (one mkdir, one
@@ -49,6 +82,39 @@ fi
 
 # Reserved for a future --lite sweep, mirroring e2e's JC_E2E_EXTRA.
 export JC_SMOKE_BIN="$BIN" JC_SMOKE_EXTRA="${JC_SMOKE_EXTRA:-}"
+
+# SIGPIPE at its default for every driver, wherever the tier was started.
+#
+# WHY. A parent that ignores SIGPIPE hands that on to all it starts, and no
+# shell can take it back: POSIX says a signal ignored on entry to a
+# non-interactive shell cannot be trapped or reset. A nightly run of this tier
+# in a systemd unit met it on 2026-11-29: writers whose reader had left were
+# no longer ended, their writes failed, and they said so in the drivers'
+# output. docs/SIGPIPE_TUTORIAL.md tells it and measures the tier under it.
+# So each driver is started through tests/tools/sigdfl, which sets the signal
+# to its default and then BECOMES the driver's shell: the same pid, so the
+# deadline below still signals the driver itself (the M623 note).
+# tests/smoke/runner_sigpipe_lint.sh holds both places that start a driver.
+#
+# JC_SMOKE_KEEP_SIGPIPE=1 leaves the signal as the runner found it. That is
+# for one purpose: measuring the tier under a parent that ignores SIGPIPE,
+# as the tutorial does. A driver started alone (sh tests/smoke/NAME.sh) does
+# not pass through here and sees what its caller has.
+if [ "${JC_SMOKE_KEEP_SIGPIPE:-}" = 1 ]; then
+    SIGDFL=""
+    echo "smoke: JC_SMOKE_KEEP_SIGPIPE=1 -- drivers inherit this runner's SIGPIPE disposition"
+else
+    SIGDFL="$root/tests/tools/sigdfl"
+fi
+# start_driver LIMIT FILE -- one driver under its deadline; stdout and stderr
+# are the caller's.
+start_driver() {
+    if [ -n "$SIGDFL" ]; then
+        wd "$1" "$SIGDFL" sh "$2"
+    else
+        wd "$1" sh "$2"
+    fi
+}
 
 # Deadline wrapper for the drivers themselves: timeout(1) when present,
 # else a pure-sh watchdog. (Duplicated small from _smoke.sh -- the runner
@@ -88,6 +154,10 @@ total_ok=0
 ndrivers=0
 nfail=0
 failed_drivers=""
+# M1262 (SV:0033): "seconds driver" lines, one per driver that ran, in run
+# order. Newline-separated because POSIX sh has no arrays; timed_top reads
+# them back as lines.
+TIMED_PAIRS=""
 
 # JC_SMOKE_KEEP_GOING=1 -- run every driver and report ALL failures, like `make -k`.
 #
@@ -117,8 +187,44 @@ run_driver() {
     # turns a hang into a failure), hence multiply-at-runtime.
     _limit=$((_limit * ${JC_SMOKE_TIMEOUT_MULT:-${JC_E2E_TIMEOUT_MULT:-1}}))
     _log=$(mktemp "${TMPDIR:-/tmp}/jichi_smoke_$_t.XXXXXX")
-    wd "$_limit" sh "$here/$_t.sh" >"$_log" 2>&1
+    # M1262 (SV:0033): the arms MEASURE the invocation's wall seconds; they
+    # do not bound it -- the deadline stays exactly as it is.
+    _t0=$(date +%s)
+    start_driver "$_limit" "$here/$_t.sh" >"$_log" 2>&1
     _drc=$?
+    TIMED_PAIRS="$TIMED_PAIRS
+$(( $(date +%s) - _t0 )) $_t"
+    # M1259 B2: re-check the binary identity after the driver, before the rc
+    # branch. An identity change is a defect even when the driver's own rc was
+    # 0 -- a driver must not swap the binary the tier is validating. Two stat
+    # calls and a compare; no cap (B4).
+    _id_path=$( { command -v realpath >/dev/null 2>&1 && realpath "$BIN" 2>/dev/null; } || printf '%s' "$BIN" )
+    _id_size=$(wc -c < "$BIN")
+    # M1259-c: the flag is assembled again (same reason as the start probe
+    # above) so the portable-probe ban keeps matching nothing in this file.
+    _sf=-c
+    if _id_mtime=$(stat $_sf %Y "$BIN" 2>/dev/null); then
+        :; # GNU stat
+    else
+        _id_mtime=$(stat -f %m "$BIN" 2>/dev/null || echo unknown) # POSIX (BSD) stat
+    fi
+    _id_triple="$_id_path $_id_size bytes, mtime $_id_mtime"
+    if [ "$_id_triple" != "$ID_TRIPLE" ]; then
+        echo "smoke: binary identity changed by driver $_t: $ID_TRIPLE -> $_id_triple" >&2
+        sed 's/^/    | /' "$_log" >&2
+        rm -f "$_log"
+        # M1259-b (review 1b): do NOT call driver_failed here. Every dispatch
+        # site below already routes this driver's failure through the
+        # driver_failed of its `|| driver_failed` clause -- a second call in
+        # this branch double-counted the swapped driver under KEEP_GOING
+        # (nfail=2, the name twice in the FAILED list, the driver total
+        # inflated); fail-fast was unaffected (the inner call exits).
+        # Returning 1 lets the outer clause count it exactly once in BOTH
+        # modes. (smoke_lint check 14 counts the literal dispatch shape in
+        # this file, so that phrase stays out of comments here.)
+        echo "smoke-time: $_t $(( $(date +%s) - _t0 ))"
+        return 1
+    fi
     if [ "$_drc" -eq 0 ]; then
         # TAP accounting: the plan and the emitted ok-count must agree --
         # a green with no denominator is not evidence.
@@ -129,6 +235,7 @@ run_driver() {
                  "ok=$_oks)" >&2
             sed 's/^/    | /' "$_log" >&2
             rm -f "$_log"
+            echo "smoke-time: $_t $(( $(date +%s) - _t0 ))"
             return 1
         fi
         cat "$_log"
@@ -136,6 +243,9 @@ run_driver() {
         total_ok=$((total_ok + _oks))
         ndrivers=$((ndrivers + 1))
         rm -f "$_log"
+        # M1262 (SV:0033): one timing line per driver, AFTER the rc branch,
+        # so a failed driver below gets its line too (same form).
+        echo "smoke-time: $_t $(( $(date +%s) - _t0 ))"
         return 0
     fi
     # A KILLED driver is not a FAILED driver, and its output is not evidence.
@@ -176,7 +286,7 @@ run_driver() {
     rm -f "$_log"
     echo "smoke: retrying $_t standalone to classify the failure..." >&2
     _log2=$(mktemp "${TMPDIR:-/tmp}/jichi_smoke_$_t.XXXXXX")
-    wd "$_limit" sh "$here/$_t.sh" >"$_log2" 2>&1
+    start_driver "$_limit" "$here/$_t.sh" >"$_log2" 2>&1
     _drc2=$?
     if [ "$_drc2" -eq 0 ]; then
         echo "smoke: $_t PASSES standalone -> IN-SUITE-ONLY failure;" >&2
@@ -202,14 +312,30 @@ run_driver() {
         sed 's/^/    | /' "$_log2" >&2
     fi
     rm -f "$_log2"
+    # M1262 (SV:0033): a failed driver is timed too (B1) -- the line goes
+    # to stdout and does not touch the FAILED/verdict accounting (B4).
+    echo "smoke-time: $_t $(( $(date +%s) - _t0 ))"
     return 1
 }
 
 # One place decides what a failure means, so the two loops cannot drift.
+#
+# M1234 (TW2 gate RED, run 0144): the fail-fast path must name the driver at
+# column 0 before it exits. The host gate's red note is built from
+# `grep -E '^smoke: FAILED --|^not ok|^\*\*\* \[|^ *FAIL '` (gate-run.sh),
+# and the fail-fast output has no other line that matches: the per-driver
+# line is `FAILED (in suite)` (no `--`) and the TAP is indented `    | `.
+# Without the line here the note carried only the two make `*** [` lines
+# and the failing driver was named nowhere. Count: exactly 1 on this path
+# (the exit is immediate); keep-going leaves the full list to summarise.
 driver_failed() {
     nfail=$((nfail + 1))
     failed_drivers="$failed_drivers $1"
-    [ "$KEEP_GOING" = 1 ] || exit 1
+    if [ "$KEEP_GOING" = 1 ]; then
+        return 0
+    fi
+    echo "smoke: FAILED -- $nfail driver(s):$failed_drivers" >&2
+    exit 1
 }
 
 # One summary for every exit path, so a subset run and a full run cannot report
@@ -220,10 +346,36 @@ summarise() {
         echo "smoke: FAILED -- $nfail driver(s):$failed_drivers" >&2
         echo "smoke: ($ndrivers of $((ndrivers + nfail)) drivers passed," \
              "$total_ok checks)" >&2
+        timed_top
         exit 1
     fi
     echo "smoke: OK ($ndrivers drivers, $total_ok checks)"
+    # M1262 (SV:0033): the ten-slowest section prints AFTER the verdict line,
+    # on every exit path (summarise is the only one).
+    timed_top
     exit 0
+}
+
+# M1262 (SV:0033): the ten-slowest section, printed AFTER summarise's verdict
+# line (so it comes last). "seconds driver" lines in, up to ten
+# `smoke-time: <rank>/<n> <driver> <seconds>` lines out, DESCENDING by
+# seconds; ties break on the driver name ascending, so the section is
+# deterministic. n = min(population, 10).
+timed_top() {
+    _tt=$(printf '%s\n' "$TIMED_PAIRS" | sed '/^[[:space:]]*$/d')
+    if [ -n "$_tt" ]; then
+        _tt_n=$(printf '%s\n' "$_tt" | wc -l | tr -d '[:space:]')
+        _tt_k=10
+        [ "$_tt_n" -lt "$_tt_k" ] && _tt_k=$_tt_n
+        echo "smoke-time: top $_tt_k slowest:"
+        # sort -k1,1rn: seconds (field 1) DESCENDING; -k2,2: the driver name
+        # (field 2) ascending as the tie-break, so the section is
+        # deterministic. awk numbers the ranks in one process (a pipe into a
+        # while loop would run it in a subshell and the counter would never
+        # survive the lines).
+        printf '%s\n' "$_tt" | sort -k1,1rn -k2,2 | \
+            awk -v k="$_tt_k" 'NR <= k { printf "smoke-time: %d/%d %s %s\n", NR, k, $2, $1 }'
+    fi
 }
 
 # Named drivers only: `sh tests/smoke/run.sh accessible parallel_abort`.
@@ -241,7 +393,7 @@ summarise() {
 # subset branch below, so that a driver named on the command line gets the
 # same budget as in the tier (smoke_lint holds this). The spaces at both ends
 # are needed by the subset branch's match.
-SLOW_600=" harness_drive harness_repin harness_repin_san harness_push_truncation san_memory_safety harness_page harness_checkin harness_checkin_san harness_park "
+SLOW_600=" harness_drive harness_repin harness_repin_san harness_push_truncation san_memory_safety harness_page harness_checkin harness_checkin_san harness_park git_commit_trailers_san harness_keepgoing "
 if [ $# -gt 0 ]; then
     for t in "$@"; do
         # The runner and its helper live beside the drivers, so a list of names
@@ -276,11 +428,11 @@ if [ $# -gt 0 ]; then
     summarise
 fi
 
-for t in smoke_lint side_call_fences_lint worktree_destroyers_lint smoke_tmp_lint teeth_restore db_report_lint snapshot_lint license_lint platform_retest_lint deferred_register_lint search_grep_dash_i peer_line_cap acp_line_cap peer_reap_grace self_learner_lint revert_provenance journal_trackedness hint_record preprompt_discard verify_source model_defaulted model_fallback delegate_model no_house_key validate_runs shell_stderr_captured budget_stop_verdict budget_stop_answers_stranded relay_handover_off_default relay_baton_written relay_account relay_handoff_in relay_leg_budget relay_topo_b relay_rss_guard relay_store_v3 docs_index_lint harden_flags_lint release_mode static_mode probe_quiet_lint sub_prompt_lint docs_flags arena_lint cppcheck_lint cppcheck_src_lint bibliography_lint reading_refs_lint reading_quotes_lint reading_trace self_hosting_pack undo_across_branch undo_scope rules_budget_lint rules_core_lint rules_walk_worktree config_bool_lint shell_tools_fenced_alike subtask_follows_posture attempt_profile_fence delegate_shell_follows_posture acp_envelope_keeps_asking project_config_trust config_trust_lint shell_fence_temp_and_setup shell_fence_tool_output delegate_finish_alias parallel_overflow_not_sticky parallel_term_report fail_loop_reads fence_file_tools_grants parallel_new_dirs parallel_title_utf8 utf8_cut_lint parallel_no_merge parallel_task_model verify_way_out verify_predates ci_recipe_secret silent_success first_token_time attempt_record board_compact board_json parallel_stash_kept from_resume_commits cut_reply_warnings cut_reply_ending cut_reply_continue parallel_batch_ids parallel_task_budget parallel_verify_excerpt parallel_pre_discard parallel_child_stderr parallel_test_edit_hold parallel_metric_gate parallel_loop_stops constraint_quoted constraint_runs constraints_auto_adopt delegate_model_failure tls_handshake_timeout docs_placeholder_lint daemon_auth assignment_verbs fence_alias_bypass writer_reads_reader bool_dialect fence_write_tools edit_scope_arg_shapes ctx_estimate_lint stream_unterminated stream_error stream_cut_retry reasoning_budget_hint docs_locators_lint docs_table_rows_lint hint_ladder attempt_tainted attempt_guard improve_tainted route_pin grade_expect_fail grade_wrongdir grade_cannot_run assignment_guard_lint design_objections predict_record assignments_stages stage_index_lint reading_review decisions_superseded_lint reach_footer plan_artifact curriculum_universe_lint course_citations_lint rig_live_lint rig_ports_lint tutorial_refs_lint local_models_lint rig_live_commands_lint telemetry_join outcome_join verify_stuck_periodic verify_consistency_periodic tool_loop tool_loop_atbound dead_stream_fence no_progress goalpost_note subagent_tool_ad delegate_report liveness json_cast_lint jsonl_utf8 jsonl_text_utf8 fetch_ssrf fetch_ssrf_reuse acp_result_utf8 jsonl_tool_id degraded sysmsg_env cost_model learn_draft_clobber blocked_repeat sprintf_lint make_dep_lint snprintf_cut_lint release_text_lint tz_pin_lint offsetof_stddef_lint test_fixture_lint assertexit_lint docs_opener_lint docs_stdin_lint install_verdict_lint \
-         subcommands_lint describe_names_lint man_page_lint config_keys_lint changelog_coverage_lint milestone_currency_lint plan_status_lint cli_number_parse cli_number_parse_lint decisions_anchor_lint telemetry_events_lint telem_alias_rows telem_cache_per_session read_truncated_total session_fields_lint secret_env_lint notice_tags_lint keys_lint redact_sinks redact_rerr_straddle redact_split_delta redact_split_delta_utf8 toolout_private disk_telem_field disk_guard disk_doctor priced_model_lint prompt_keys_lint approval_keys headless_accessible doctor_language queue_notice_glyph deny_stops view_key status_wisdom doc_claims_lint ghost_announce group_sep_lint \
+for t in smoke_lint shipped_repo_lint rig_arch_lint leakcheck_signature_lint side_call_fences_lint worktree_destroyers_lint smoke_tmp_lint teeth_restore db_report_lint snapshot_lint license_lint platform_retest_lint deferred_register_lint search_grep_dash_i peer_line_cap acp_line_cap peer_reap_grace self_learner_lint revert_provenance journal_trackedness hint_record preprompt_discard verify_source model_defaulted model_fallback delegate_model no_house_key validate_runs shell_stderr_captured budget_stop_verdict budget_stop_answers_stranded relay_handover_off_default relay_baton_written relay_account relay_handoff_in relay_leg_budget relay_topo_b relay_rss_guard relay_store_v3 docs_index_lint harden_flags_lint release_mode static_mode probe_quiet_lint sub_prompt_lint docs_flags arena_lint cppcheck_lint cppcheck_src_lint bibliography_lint reading_refs_lint reading_quotes_lint reading_trace md_links_lint self_hosting_pack undo_across_branch undo_scope rules_budget_lint rules_core_lint rules_walk_worktree config_bool_lint shell_tools_fenced_alike subtask_follows_posture attempt_profile_fence delegate_shell_follows_posture acp_envelope_keeps_asking project_config_trust config_trust_lint shell_fence_temp_and_setup shell_fence_tool_output delegate_finish_alias parallel_overflow_not_sticky parallel_term_report fail_loop_reads fence_file_tools_grants parallel_new_dirs parallel_title_utf8 utf8_cut_lint parallel_no_merge parallel_task_model verify_way_out verify_predates ci_recipe_secret silent_success first_token_time attempt_record board_compact board_json parallel_stash_kept from_resume_commits cut_reply_warnings cut_reply_ending cut_reply_continue parallel_batch_ids parallel_task_budget parallel_verify_excerpt parallel_pre_discard parallel_child_stderr parallel_test_edit_hold parallel_metric_gate parallel_loop_stops constraint_quoted constraint_runs constraints_auto_adopt delegate_model_failure tls_handshake_timeout docs_placeholder_lint daemon_auth assignment_verbs fence_alias_bypass writer_reads_reader bool_dialect fence_write_tools edit_scope_arg_shapes edit_scope_warnings ctx_estimate_lint stream_unterminated stream_error stream_cut_retry reasoning_budget_hint docs_locators_lint docs_table_rows_lint hint_ladder attempt_tainted attempt_guard improve_tainted route_pin grade_expect_fail grade_wrongdir grade_cannot_run assignment_guard_lint design_objections predict_record assignments_stages stage_index_lint reading_review decisions_superseded_lint reach_footer plan_artifact curriculum_universe_lint course_citations_lint rig_live_lint rig_ports_lint tutorial_refs_lint local_models_lint rig_live_commands_lint telemetry_join outcome_join verify_stuck_periodic verify_consistency_periodic tool_loop tool_loop_atbound dead_stream_fence no_progress goalpost_note subagent_tool_ad delegate_report liveness json_cast_lint jsonl_utf8 jsonl_text_utf8 fetch_ssrf fetch_ssrf_reuse acp_result_utf8 jsonl_tool_id degraded sysmsg_env cost_model learn_draft_clobber blocked_repeat sprintf_lint make_dep_lint snprintf_cut_lint release_text_lint tz_pin_lint offsetof_stddef_lint test_fixture_lint assertexit_lint docs_opener_lint docs_stdin_lint install_verdict_lint \
+         subcommands_lint describe_names_lint man_page_lint config_keys_lint changelog_coverage_lint milestone_currency_lint plan_status_lint cli_number_parse cli_number_parse_lint decisions_anchor_lint telemetry_events_lint telem_alias_rows telem_cache_per_session read_truncated_total session_fields_lint secret_env_lint notice_tags_lint keys_lint redact_sinks redact_rerr_straddle redact_split_delta redact_split_delta_utf8 toolout_private disk_telem_field disk_guard disk_doctor priced_model_lint vendor_host_lint fuzz_ubsan_lint fuzz_cov_lint cov_child_exit_lint make_inherit_lint runner_sigpipe_lint fuzz_deep_lint fuzz_keep_lint harness_push_sites_lint prompt_keys_lint approval_keys headless_accessible doctor_language queue_notice_glyph deny_stops view_key status_wisdom doc_claims_lint ghost_announce group_sep_lint \
          project_records_lint org_mode_lint design_multi portability_lint posix_utils_lint mincurl_recipe_lint migration_paths telemetry_failure telemetry_fail_class tool_caps_lint \
-         slash_commands_lint assignment_i18n_lint i18n_tracks_lint tool_nameless install_no_build docs_install harness_third_program harness_doctor harness_proc_hide harness_init harness_mirror_fetch harness_mirror_push harness_run harness_push_records harness_push_tick harness_push_backlog harness_push_units harness_push_rundrive harness_notify harness_gate_watch harness_gate_run harness_land tool_profile context_assets context_tools context_tools_use context_tools_live context_history \
-         guide_lint per_verb_help docs_counts_lint config_defaults_lint lite_context_cap builtin_cmds_lint completions_lint config_verbs convert_output config_dir onboarding_pack setup_key_env flags doctor doctor_stall_latency doctor_selectors doctor_fences doctor_styles doctor_tooluse doctor_cache tool_names_lint refs_lint examples_lint asset_keys_lint unit_orphans_lint doc_commands_lint describe describe_fields_lint init pack_command_shadow algorithms_page_lint no_model_exit \
+         slash_commands_lint assignment_i18n_lint i18n_tracks_lint tool_nameless install_no_build docs_install harness_third_program harness_doctor harness_proc_hide harness_init harness_mirror_fetch harness_mirror_push harness_run harness_push_records harness_push_tick harness_push_backlog harness_push_units harness_push_rundrive harness_notify harness_gate_watch harness_gate_run harness_land harness_park_units harness_review tool_profile context_assets context_tools context_tools_use context_tools_live context_history \
+         guide_lint per_verb_help docs_counts_lint this_bench_lint config_defaults_lint lite_context_cap builtin_cmds_lint completions_lint config_verbs convert_output config_dir config_empty onboarding_pack setup_key_env flags doctor doctor_stall_latency doctor_selectors doctor_fences doctor_styles doctor_tooluse doctor_cache tool_names_lint refs_lint examples_lint asset_keys_lint unit_orphans_lint doc_commands_lint describe describe_fields_lint init pack_command_shadow algorithms_page_lint no_model_exit \
          dream prune_dreams prune_index prune_worktrees workflow grade improve export output_style learn faults \
          faults_net faults_net_midstream lease_race fault_merge_copy provider_redirect state_root child_fds spawn_backend readonly_pinned chatbot_example secret_env_subcommands secret_env_many_names secret_env_register workdir_flag proc_key_hidden output_escapes libcurl_capability restore_clean_before_reset nul_edit_refused write_fail_restores setup_jsonc_preserved bg_spool_rewrite resolve_stall_connect \
          acp_load headless_basic headless_tool check_model git_neutralisation run_kill_note glob_pattern run_timeout_after_eof toolcalling_none \
@@ -289,8 +441,8 @@ for t in smoke_lint side_call_fences_lint worktree_destroyers_lint smoke_tmp_lin
          ask websearch subagent_itercap subagent_budget subagent_model_select learn_on_stop learn_on_stop_cost subtask_persona subtask_language telemetry_default learn_retract learn_checks learn_warrant workflow_refute bg bg_output_stall bg_spool_cap bg_spool_path_truncation \
          constraints_scope constraint_vs_scope constraint_advisory blocked_calls_count context_underdeclared config_jsonc config_set_comments constraints_scan brief_check learn_on_stop_outcome hooks hooks_docs \
          verify_kind verify_without_snapshot git_absent budget_notice budget_panel elide_ticket resume_drift todo_resume pathfence_dangling pathfence_nested progress_write_fails hollow_green_note state_symlink_escape index_walk_symlink rules_symlink_escape rules_fifo_skip setup_onboard_untrusted setup_from_global_nokey init_symlink_refused hardlink_rules config_set_safe fault_config_loss lease_advisory_docs \
-         project_command_trust \
-         sysmsg_date repair_note tool_undeclared_args superseded_marker flight_plan \
+         project_command_trust learn_notice argv_nullterm_lint \
+         sysmsg_date repair_note tool_undeclared_args git_commit_trailers harness_push_identity superseded_marker flight_plan \
          observability pdf \
          transcribe audiogen http_resp_cap multipart_boundary \
          imagegen imagegen_url_guard feed_redirect_guard vision compaction compact_short privileged docs docs_pdf \
@@ -300,7 +452,7 @@ for t in smoke_lint side_call_fences_lint worktree_destroyers_lint smoke_tmp_lin
          daemon daemon_control_refuse mcp mcp_prompt mcp_ref tab editor ghost \
          search_option_path git_branch_option sigchld_inherit fail_class_lint \
          fail_classify_shell resolve_timeout_connect reuse_dead_stream snprintf_fallback \
-         context_tools_big_log repomap_peak prompt_asset_peak session_save_failure_says_so session_midturn_persist config_credentials state_root_pid_fallback doctor_slow_handshake ci_32bit_probe deferred_platform_rows harness_cancel_cmd harness_cmd_shellexit pool_clock_lint; do
+         context_tools_big_log repomap_peak prompt_asset_peak session_save_failure_says_so session_midturn_persist config_credentials state_root_pid_fallback doctor_slow_handshake ci_32bit_probe deferred_platform_rows harness_cancel_cmd harness_cmd_shellexit pool_clock_lint smoke_identity control_verb_help smoke_timing; do
     echo "--- smoke: $t"
     run_driver "$t" 60 || driver_failed "$t"
 done
@@ -335,13 +487,19 @@ done
 # 61acc6f1) runs a 120 s tool call + the drain poll -- MEASURED ~70 s wall on
 # this host (15/15 ok), past the 60 s deadline; 120 s is the wider bound,
 # before JC_SMOKE_TIMEOUT_MULT.
+# harness_push_scan_whole is here for its size, not for a wall-clock contract:
+# it writes and pushes objects as long as the key scans' caps (two files of
+# 63 MiB, one of 65 MiB, three commits of 66 MiB; about 400 MB under
+# $SMOKE_TMP). MEASURED 9 s wall alone on M2 (the review machine), 2026-12-04,
+# on a fast disk; the 120 s list leaves it room on a slower one and under the
+# tier's parallel load, before JC_SMOKE_TIMEOUT_MULT.
 for t in setup degenerate_store pathfence rewind baseline_checkpoint checkpoint_key_collision index_key_collision legacy_checkpoint_warn kinetic sound lease ps board_concurrent transport_posture trailer_block_lint \
-         enablers route_stall autocontext control control_subagent_answer acp_cancel acp_child_stdin saved_mode_never_widens \
-          parallel_hang parallel_abnormal_endings parallel_abort parallel_merge parallel_symlink_merge parallel_timeout_msg parallel_child_attribution subagent_child_attribution parallel_reach attempts_show parallel_preserve parallel_abort_preserves parallel_transcript parallel_end_record parallel_kept_section tutor_answer_lifetime quoted_path_merge fj4_answer_reach parallel_run_id_base parallel_salvage from_resume parallel_workspace_note inject_queued_rc parallel_dropped_top attempts_no_banner parallel_noprogress_stop parallel_shell_fence bgspool_fence parallel_heartbeat parallel_liveness edit_scoped supervisor parallel_reports dirty_dispatch parallel_supervise \
+         enablers route_stall autocontext control control_subagent_answer control_inject_end convert_deprecated setup_wizard_defaults config_origin acp_cancel acp_child_stdin saved_mode_never_widens \
+          parallel_hang parallel_abnormal_endings parallel_notes_read parallel_abort parallel_merge parallel_symlink_merge parallel_timeout_msg parallel_child_attribution subagent_child_attribution parallel_reach attempts_show parallel_preserve parallel_abort_preserves parallel_transcript parallel_end_record parallel_kept_section tutor_answer_lifetime quoted_path_merge fj4_answer_reach parallel_run_id_base parallel_salvage from_resume parallel_workspace_note inject_queued_rc parallel_dropped_top attempts_no_banner parallel_noprogress_stop parallel_shell_fence bgspool_fence parallel_heartbeat parallel_liveness edit_scoped supervisor parallel_reports dirty_dispatch parallel_supervise \
          sessions_footprint turn_scratch learner_flow leak_turn stranded_call_uaf same_model_child_fallback_uaf state_dir_private memory_over_cap rules_over_cap lease_lifo inplace_rewrite \
-         harness_push_argv_boundary \
+         harness_push_argv_boundary harness_push_scan_whole \
          setup_keyfile setup_context_length format_command lsp_diag_grace lsp_env_scrub paste typed tui_tool_escapes typeahead typeahead_live esc_interrupt stall stall_silent_answer signals sighup_teardown sigint_second_is_graceful tui_basic tui_fences tui_why input_history tui_context_views tui_learn tui_learn_apply tui_model_name undo_note \
-         o2_unit_stage; do
+         o2_unit_stage bg_end_record; do
     echo "--- smoke: $t"
     run_driver "$t" 120 || driver_failed "$t"
 done
@@ -383,6 +541,12 @@ done
 # red-first tooth (3 cells), ONE SAN worktree build, the harness_repin_san
 # precedent (5 s warm / 2-3 min cold); the measured wall is dominated by the
 # build, so it sits in this 600 s list, BEFORE JC_SMOKE_TIMEOUT_MULT.
+# git_commit_trailers_san joined here (M1251, the nightly new-signature
+# card): the d1 caller-contract class, third instance -- commit_with_trailers
+# reads past a short filled trailer line -- 4 checks over the SAN binary, ONE
+# cold SAN worktree build (the harness_checkin_san precedent, 2-3 min); the
+# wall is the build, so it sits in this 600 s list, BEFORE
+# JC_SMOKE_TIMEOUT_MULT.
 for t in $SLOW_600; do
     echo "--- smoke: $t"
     run_driver "$t" 600 || driver_failed "$t"

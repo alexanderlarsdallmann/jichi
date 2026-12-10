@@ -131,10 +131,11 @@ if [ -n "$inh" ]; then
     t_fail "a spawn site hands its child jichi's own stdin -- over ACP that is the
  client's protocol stream (ACP-1). Use JC_SPAWN_DEVNULL, or a pipe:
 $inh"
-elif [ "$nset" -ne 16 ]; then
-    t_fail "src/ has $nset fd_stdin assignments; expected exactly 16 (twelve
- /dev/null, three pipes, one source fd). A spawn site was added or removed:
- decide what its child's stdin is, then change this count and say why.
+elif [ "$nset" -ne 19 ]; then
+    t_fail "src/ has $nset fd_stdin assignments; expected exactly 19 (fourteen
+ /dev/null, four pipes, one source fd, one conditional pipe). A spawn site was
+ added or removed: decide what its child's stdin is, then change this count and
+ say why.
 $(grep -rn -E 'fd_stdin[[:space:]]*=' "$SMOKE_ROOT/src" | sed "s|^$SMOKE_ROOT/||")"
 else
     # The eleventh site is the jichi-harness drive's gzip child (M1059, H5,
@@ -151,12 +152,23 @@ else
     # jc_hp_gateci.c:922, the ci stage's sh -c run child, and
     # jc_hp_gateref.c:827, the reference's per-check sh -c child; both port
     # the reference's `< /dev/null` and read their args, never the
-    # operator's stdin). Each is a C89
-    # spawn site like the others, not an ACP client, so the census counts
-    # them but the ACP-1 rule (never inherit) is what this lint actually
-    # pins: all sixteen are /dev/null, a pipe, or the drive's own source
-    # fd, none JC_SPAWN_INHERIT.
-    t_ok "no spawn site inherits jichi's stdin (16 fd_stdin assignments, none JC_SPAWN_INHERIT)"
+    # operator's stdin). The seventeenth site is the H14 REVIEWER child
+    # (M1232, H14: jc_harness_review.c:794, the host-review run child --
+    # its stdin is /dev/null like the gate children, the reviewer writes
+    # its verdict to its stdout pipe, never reading the operator's), and
+    # the eighteenth is the TOOL git child (jc_tool_git.c:133, a
+    # conditional: a pipe when a captured input is passed, /dev/null
+    # otherwise -- the git command never inherits jichi's stdin), and
+    # the nineteenth is the jichi-harness KEEP-GOING spawn
+    # (M1258, batch G, card [109]: jc_harness_keepgoing.c:562, the
+    # detached `setsid sh -c ... make` keep-going child -- its stdin is
+    # /dev/null exactly like the drive's own children; the detached make
+    # never reads the operator's stdin). Each is a C89 spawn site like
+    # the others, not an ACP client, so the census counts them but the
+    # ACP-1 rule (never inherit) is what this lint actually pins: all
+    # nineteen are /dev/null, a pipe, or the drive's own source fd, none
+    # JC_SPAWN_INHERIT.
+    t_ok "no spawn site inherits jichi's stdin (19 fd_stdin assignments, none JC_SPAWN_INHERIT)"
 fi
 
 t_done

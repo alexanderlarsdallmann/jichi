@@ -1,0 +1,7 @@
+```json
+{"name":"read_file","arguments":{"path":"a"}}
+```
+text
+```json
+{"name":"read_file","arguments":{"path":"b"}}
+```

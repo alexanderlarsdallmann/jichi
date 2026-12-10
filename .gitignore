@@ -3,6 +3,10 @@
 *.o.tmp
 *.d
 *.elc
+# a COV=1 build (make cov) and gcov run by hand
+*.gcno
+*.gcda
+*.gcov
 
 # Binaries (and the deprecated pre-rename aliases the build symlinks, M170)
 /jichi
@@ -30,6 +34,7 @@
 /tests/tools/keyprobe
 /tests/tools/sockbind
 /tests/tools/longredirect
+/tests/tools/sigdfl
 
 # Local, untracked working files (e.g. a copy of the real Continue config)
 /local/

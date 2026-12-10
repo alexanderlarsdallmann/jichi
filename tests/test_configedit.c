@@ -41,6 +41,18 @@ static void test_set_replace_or_add(void)
         JC_CHECK(count == 1);
     }
 
+    /* a file that already holds the key twice: the set must change the
+     * member a read returns (the last), or `config set` reports a change no
+     * reader sees */
+    {
+        cJSON *dup = cJSON_Parse("{\"snapshots\":false,\"snapshots\":false}");
+        if (JC_REQUIRE(dup != NULL)) {
+            jc_configedit_set_bool(dup, "snapshots", 1);
+            JC_CHECK(cJSON_IsTrue(cJSON_GetObjectItem(dup, "snapshots")));
+        }
+        cJSON_Delete(dup);
+    }
+
     jc_configedit_set_str(root, "logging", "off");
     jc_configedit_set_str(root, "logging", "metrics");
     it = cJSON_GetObjectItem(root, "logging");

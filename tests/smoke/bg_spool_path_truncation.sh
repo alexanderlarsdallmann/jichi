@@ -6,14 +6,15 @@
 #     $HOME/.jichi.d/bgspool/bg-<id>-<pid>.out
 # overflows the spool buffer once pids are 7 digits.
 #
-# Leg A (M1146, checks 1-5): an 111-byte HOME makes the path 145 bytes, past
+# Leg A (M1146, checks 1-6): an 111-byte HOME makes the path 145 bytes, past
 # the OLD 128-byte buffer. Before the fix, jc_bg_start built the name with an
 # UNCHECKED jc_snprintf, so the path was silently cut at 127 and the spool
 # file got a truncated name the probe's bg-*.out glob never sees (max size
-# 0). This leg proves the spool is FOUND and capped under the long path: RED
-# on the unfixed code, GREEN after.
+# 0). This leg proves the spool is FOUND under the long path and is
+# capped-or-gone after the run (L-27/M984: the on-disk cap binds at reap,
+# not mid-write): RED on the unfixed code, GREEN after.
 #
-# Leg B (SV:0738, checks 6-9): a 490-byte HOME makes the path 524 bytes --
+# Leg B (SV:0738, checks 7-10): a 490-byte HOME makes the path 524 bytes --
 # past the RESIZED 512-byte spool buffer, yet short enough that spool_dir
 # (507 bytes) still fits the 512-byte spool_dir[] and is recorded by
 # jc_bg_mgr_init, so the REFUSAL fires in jc_bg_start (the M1146
@@ -38,7 +39,7 @@
 
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 9
+t_plan 10
 
 # --- build a deep HOME -------------------------------------------------------
 # smoke_home would put HOME directly under $SMOKE_TMPROOT (a `jichi_smoke.XXXXXX`
@@ -144,7 +145,7 @@ EOF
 
 # ===========================================================================
 # LEG A (M1146): 111-byte HOME -> spool file 145 bytes, past the OLD
-# 128-byte buffer. The spool must be FOUND and capped.
+# 128-byte buffer. The spool must be FOUND, and capped-or-gone after the run.
 # ===========================================================================
 _target_home 111
 tmp=$(smoke_tmp)
@@ -215,14 +216,35 @@ else
     t_fail "A no sentinel -- the detached command never ran"
 fi
 
-# The spool must be FOUND (max > 0: the bg-*.out glob matched a real, full-name
-# spool) and CAPPED (<= JC_BG_SPOOL_MAX). Pre-fix the name is cut at 127, so no
-# .out file exists and max_seen is 0.
+# The spool must be FOUND while the child ran (max > 0: the bg-*.out glob
+# matched a real, full-name spool). L-27 (M984): the on-disk spool is UNBOUNDED
+# while running (the drain skips the destructive rewrite), so a size PAST the
+# cap mid-run is expected, not a failure -- the cap binds at reap, asserted
+# below (the contract tests/test_bg.c holds). Pre-fix the name is cut at 127,
+# so no .out file exists and max_seen is 0.
 max_seen=$(cat "$max_size_file" 2>/dev/null || echo 0)
-if [ "$max_seen" -gt 0 ] && [ "$max_seen" -le 524288 ]; then
-    t_ok "A spool found and capped under the long path: max size $max_seen <= JC_BG_SPOOL_MAX (524288)"
+if [ "$max_seen" -gt 0 ]; then
+    t_ok "A spool found under the long path: max size seen mid-run $max_seen (L-27: unbounded until reap)"
 else
     t_fail "A spool name truncated / spool file not found under a long path: max size seen $max_seen (the 128-byte buffer cut the name so the probe's bg-*.out glob matched nothing)"
+fi
+
+# L-27/M984: the cap binds at REAP. After the agent's run-end kill the child
+# is reaped and its spool unlinked -- or, if it still stands, the final
+# reap-time drain capped it to JC_BG_SPOOL_MAX. Capped-or-gone is green.
+spool_after=""
+if [ -d "$spool_dir" ]; then
+    spool_after=$(ls "$spool_dir"/bg-*.out 2>/dev/null | head -1)
+fi
+if [ -z "$spool_after" ]; then
+    t_ok "A spool gone after the run (reap unlinked it)"
+else
+    spool_after_size=$(wc -c < "$spool_after" 2>/dev/null | tr -d ' ' || echo 0)
+    if [ "$spool_after_size" -le 524288 ]; then
+        t_ok "A spool capped after the run (reap drain): size $spool_after_size <= JC_BG_SPOOL_MAX (524288)"
+    else
+        t_fail "A spool not capped after the run: size $spool_after_size > JC_BG_SPOOL_MAX (524288)"
+    fi
 fi
 
 # ===========================================================================
@@ -263,7 +285,7 @@ case "$out2" in
     *) t_fail "B turn incomplete (rc=$rc2): $(printf '%s' "$out2" | head_bytes 120)" ;;
 esac
 
-# Check 8 (the core refusal assertion): the tool result the MODEL reads
+# Check 9 (the core refusal assertion): the tool result the MODEL reads
 # (req.2 of the capture carries run_terminal_command's result) must be the
 # M1146 refusal, "spool path too long for the 512-byte buffer: ...". With the
 # refusal branch disabled (the perturbation) this becomes "Started background
@@ -276,7 +298,7 @@ else
     t_fail "B no refusal: the model's tool result never says 'spool path too long' for a ${sfile_len2}-byte spool path -- the spool name was silently cut and the command (re)started: $(cat "$tmp/cap2"/req.* 2>/dev/null | head_bytes 160)"
 fi
 
-# Check 9: NO spool file may appear under $HOME/.jichi.d/bgspool (the bg-*.out
+# Check 10: NO spool file may appear under $HOME/.jichi.d/bgspool (the bg-*.out
 # glob matches nothing -- a refused start opened no spool), and the background
 # command must never have run (no sentinel). A disabled refusal would create a
 # (truncated-name) spool and write the sentinel.

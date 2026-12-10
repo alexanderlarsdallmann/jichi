@@ -1,17 +1,17 @@
 #!/bin/sh
 # smoke: the collected-response ceiling (C-06 / M1092). Three headless
-# scenarios; A and B against a 50 MiB body-file, both of which, WITHOUT the
+# scenarios; A and B against a 256 MiB body-file, both of which, WITHOUT the
 # ceiling, buffer the whole response into memory:
 #
 #   A (the default ceiling): web_search sets no max_bytes, so it relies on
-#     jc_http_perform's 32 MiB default (JC_HTTP_DEFAULT_RESP_BYTES). The 50 MiB
+#     jc_http_perform's 32 MiB default (JC_HTTP_DEFAULT_RESP_BYTES). The 256 MiB
 #     reply must ABORT the transfer -- and the tool must NAME jichi's own
 #     ceiling ("exceeded the 33554432-byte limit (the transfer was cut)",
 #     present ONLY when the collect ceiling cut it), so the model does not
 #     retry the same search against a generic "request failed" -- rather than
 #     buffer to OOM.
 #   B (the pass-down): generate_audio with audioGenMaxBytes=4. The configured
-#     cap is passed down as req.max_bytes, so the 50 MiB reply aborts AT the
+#     cap is passed down as req.max_bytes, so the 256 MiB reply aborts AT the
 #     cap and the tool reports the "transfer was cut" cap message (the
 #     overflow-flag path, distinct from the post-hoc "is N bytes, over the cap"
 #     backstop) -- and no file is written.
@@ -32,14 +32,15 @@
 # config shape as A -- one mock model, no search block, no backend queried;
 # the model answers "SEARCH_DONE" to the same single -p) measures everything
 # except the over-limit transfer; check 4 asserts A's high-water mark grew by
-# LESS THAN 40 MiB over it, check 8 the same for B.
+# LESS THAN 96 MiB over it, check 8 less than 8 MiB for B.
 # WHY THE SAMPLER WAS REPLACED: this driver used a 50 ms /proc/<pid>/statm
 # background sampler, and it MISSES the transient peak -- with
 # JC_HTTP_DEFAULT_RESP_BYTES raised to 1 GiB the driver was green 3/3 at
 # ~8.6 MB growth while the kernel's own high-water mark said 63,552 KB (vs
 # 45,312 KB under the real ceiling; /usr/bin/time -f %M, the supervisor's
 # measurement, SV:0302 R2). A check that cannot go red proves nothing; the
-# high-water mark separates the two and goes red (growth ~51 MiB > 40 MiB).
+# high-water mark separates the two and goes red (then: growth ~51 MiB over
+# the old 40 MiB limit with a 50 MiB body; REL-0160d moved both, see below).
 # (New driver, C-06 / M1092.)
 . "$(dirname "$0")/_smoke.sh"
 
@@ -66,7 +67,8 @@ hwm_kb() {
     sed -n 's/^maxrss_kb \([0-9][0-9]*\)$/\1/p' "$1" 2>/dev/null | head -1
 }
 
-# A 50 MiB body: the mock streams ~50 MiB over loopback. Sparse where the
+# A 256 MiB body: the mock streams it over loopback until the ceiling cuts the
+# transfer (32 MiB of it in a green run; all of it when the ceiling is gone). Sparse where the
 # system has truncate(1) (disk cost ~0); written out with dd where it has
 # not (NetBSD, OpenBSD). The dd block size is spelled as a plain number:
 # POSIX knows the multipliers k and b only, and NetBSD 10.1 answers
@@ -76,19 +78,19 @@ hwm_kb() {
 # if jichi had failed.
 # A null body: it needs no particular content -- only its SIZE matters.
 if command -v truncate >/dev/null 2>&1; then
-    truncate -s 50M "$tmp/big.bin"
+    truncate -s 256M "$tmp/big.bin"
 else
-    dd if=/dev/zero of="$tmp/big.bin" bs=1048576 count=50 2>/dev/null
+    dd if=/dev/zero of="$tmp/big.bin" bs=1048576 count=256 2>/dev/null
 fi
 
 # The instrument must exist before anything is concluded from it. Every
 # scenario below reads a tool failure as jichi's answer to an oversized
 # reply; without the body file the same words come from an empty backend.
 BIG_BYTES=$(wc -c < "$tmp/big.bin" 2>/dev/null | tr -d ' ')
-if [ "$BIG_BYTES" != 52428800 ]; then
+if [ "$BIG_BYTES" != 268435456 ]; then
     _hc_i=0
     while [ "$_hc_i" -lt 12 ]; do
-        t_fail "instrument: the 50 MiB body file was not made (it has '${BIG_BYTES:-no}' bytes, expected 52428800) -- no check of this driver can mean anything without it"
+        t_fail "instrument: the 256 MiB body file was not made (it has '${BIG_BYTES:-no}' bytes, expected 268435456) -- no check of this driver can mean anything without it"
         _hc_i=$((_hc_i + 1))
     done
     t_done
@@ -104,22 +106,37 @@ fi
 # the freed steps -- 16 + 8 + 4 + ... MiB -- are still resident when the last
 # block fills, and the high-water mark is about TWICE the live buffer:
 # measured in a NetBSD 10.1 guest as 65,772 KB of growth with the ceiling in
-# force, and 116,904 KB with the ceiling raised to 1 GiB. No fixed limit
-# separates those two from Linux's 32 MiB and 51 MiB. With the decay set to 0
-# the same guest reads 32,800 KB with the ceiling and 65,644 KB without: the
-# 40 MiB limit separates them again, on glibc and on NetBSD's jemalloc.
-# MALLOC_CONF is jemalloc's variable; glibc and OpenBSD's malloc do not read
-# it. It changes when freed pages go back, not what jichi allocates. What it
-# leaves unmeasured is said plainly: on a jemalloc system a turn that collects
-# N MiB can show a resident peak near 2 N for the decay time.
+# force, and 116,904 KB with the ceiling raised to 1 GiB (a 50 MiB body).
+# With the decay set to 0 the same guest reads 32,800 KB with the ceiling and
+# 65,644 KB without. MALLOC_CONF is jemalloc's variable; glibc and OpenBSD's
+# malloc do not read it. It changes when freed pages go back, not what jichi
+# allocates: on a jemalloc system a turn that collects N MiB can show a
+# resident peak near 2 N for the decay time.
 #
-# FREEBSD IS NOT COVERED BY THIS, and nothing in this driver makes it so.
-# Its libc allocator is jemalloc too, but 22 runs of this driver in a
-# FreeBSD 15.1 guest read a baseline of 0 in eight, and a turn between
-# 19,012 and 78,536 KB in the other fourteen -- two of them below the 32 MiB
-# the turn wrote. ru_maxrss is not an exact high-water mark there, so checks
-# 4 and 8 pass or fail on FreeBSD by the moment of sampling, with this
-# setting (four readable runs: 59,680 to 64,900 KB of growth) as without it.
+# A REALLOC THAT COPIES (REL-0160d, 2026-12-09). FreeBSD's jemalloc moves a
+# growing large block: old and new are resident together at each doubling.
+# Measured in a FreeBSD 15.1 guest with a small C copy of the collect
+# buffer's growth (16 KiB appends; decay 0 changed nothing): 53,668 KB to
+# fill just under 32 MiB, and 73,888 KB to fill it to the byte, which forced
+# one more doubling to 64 MiB for the terminator -- that last step is gone
+# (jc_sb_reserve_within stops at the ceiling + 1). With the 40 MiB limit and a
+# 50 MiB body, check 4 was red there in 9 of 9 readable runs (51-72 MB) while
+# the ceiling held: the limit encoded glibc's realloc, which does not copy.
+#
+# THE LIMIT, 96 MiB, AND THE 256 MiB BODY. The limit is 3x the ceiling: the
+# capped peak is the live buffer plus, at most, the block it grew from and
+# whatever a decay keeps -- measured at 32-74 MB on glibc, NetBSD (either
+# decay) and FreeBSD. Without the ceiling the buffer HOLDS the body: at least
+# 256 MiB resident, more than 2.5x the limit on any allocator. So the limit
+# separates "bounded by the ceiling" from "grows with the reply" with room on
+# both sides, and no longer depends on how an allocator grows a block.
+#
+# FREEBSD'S ru_maxrss IS NOT AN EXACT HIGH-WATER MARK. 22 runs in a FreeBSD
+# 15.1 guest read a baseline of 0 in eight, and a turn between 19,012 and
+# 78,536 KB in the other fourteen -- two of them below the 32 MiB the turn
+# wrote. A sampled reading can only fall SHORT of the peak, so a red there
+# is real; a green is weaker evidence than on Linux. A reading of 0 is no
+# reading at all -- for the baseline AND for each turn (below).
 MALLOC_CONF=dirty_decay_ms:0,muzzy_decay_ms:0
 export MALLOC_CONF
 
@@ -225,7 +242,7 @@ A_MSG=$(tool_msg "$tmp/capmA")
 if printf '%s' "$A_MSG" | grep -q 'exceeded the 33554432-byte limit (the transfer was cut)'; then
     t_ok "A: the over-ceiling reply named jichi's own limit (the ceiling aborted it)"
 else
-    t_fail "A: the 50 MiB reply was not named via the default ceiling (tool saw: $(printf '%s' "$A_MSG" | head_bytes 80))"
+    t_fail "A: the 256 MiB reply was not named via the default ceiling (tool saw: $(printf '%s' "$A_MSG" | head_bytes 80))"
 fi
 if [ "$A_RC" -eq 0 ] && grep -q "SEARCH_DONE" "$tmp/outA"; then
     t_ok "A: the turn still completed"
@@ -238,24 +255,31 @@ fi
 # measured nothing. A process that ran a whole turn has a peak; 0 means the
 # instrument is absent. The two checks then say so with a visible SKIP: not a
 # pass, and not a failure of the product either.
+# A TURN READING OF 0 IS NOT ONE EITHER (REL-0160d, 2026-12-09). The guard
+# above covered the baseline only: in a FreeBSD guest B's turn read 0 KB
+# against a 11,940 KB baseline, the growth came out -11,940 KB, and check 8
+# PASSED on no reading. A turn reading of 0 now SKIPs the same way.
 # Check 4 -- the memory tooth: the transfer's HIGH-WATER growth over the
-# baseline turn must stay under 40 MiB (the 50 MiB body, the ceiling's margin).
+# baseline turn must stay under 96 MiB (3x the 32 MiB ceiling; the 256 MiB
+# body is far above it -- the reasoning is at MALLOC_CONF above).
 # ru_maxrss is the kernel's own peak: the 50 ms statm sampler (M1092) missed
 # the transient loopback peak, so with the ceiling raised to 1 GiB this
 # driver was green 3/3 while the high-water mark said 63,552 KB vs 45,312 KB
 # (SV:0302 R2). Perturb the ceiling back to 1 GiB and this check goes red
-# (growth ~51 MiB > 40 MiB).
+# (the whole 256 MiB body is collected: growth > 256 MiB > 96 MiB).
 case "$BASE_KB" in
     '' ) t_fail "A: the baseline turn recorded no high-water mark (rsshwm rc $BASE_RC) -- a check that read nothing must not pass" ;;
     0  ) t_skip_one "A: this system reports no high-water mark (ru_maxrss is 0 for a process that ran a whole turn) -- the memory tooth cannot be read here, and 0 minus 0 must not pass as 'no growth'" ;;
     *  ) if [ -z "$A_KB" ]; then
              t_fail "A: the turn recorded no high-water mark (rsshwm rc $A_RC) -- a check that read nothing must not pass"
+         elif [ "$A_KB" -eq 0 ]; then
+             t_skip_one "A: the turn's high-water mark read 0 (baseline ${BASE_KB} KB) -- ru_maxrss gave no reading for a process that ran a whole turn, and a negative growth must not pass as 'bounded'"
          else
              A_GROWTH=$(( A_KB - BASE_KB ))
-             if [ "$A_GROWTH" -lt 40960 ]; then
-                 t_ok "A: high-water growth stayed under 40 MiB (baseline ${BASE_KB} KB, turn ${A_KB} KB, growth ${A_GROWTH} KB), well under the 50 MiB body"
+             if [ "$A_GROWTH" -lt 98304 ]; then
+                 t_ok "A: high-water growth stayed under 96 MiB (baseline ${BASE_KB} KB, turn ${A_KB} KB, growth ${A_GROWTH} KB), far under the 256 MiB body"
              else
-                 t_fail "A: high-water growth reached the 50 MiB body (baseline ${BASE_KB} KB, turn ${A_KB} KB, growth ${A_GROWTH} KB) -- the default ceiling did not bound it"
+                 t_fail "A: high-water growth reached 96 MiB, toward the 256 MiB body (baseline ${BASE_KB} KB, turn ${A_KB} KB, growth ${A_GROWTH} KB) -- the default ceiling did not bound it"
              fi
          fi ;;
 esac
@@ -330,6 +354,8 @@ case "$BASE_KB" in
     0  ) t_skip_one "B: this system reports no high-water mark (ru_maxrss is 0 for a process that ran a whole turn) -- the memory tooth cannot be read here, and 0 minus 0 must not pass as 'no growth'" ;;
     *  ) if [ -z "$B_KB" ]; then
              t_fail "B: the turn recorded no high-water mark (rsshwm rc $B_RC) -- a check that read nothing must not pass"
+         elif [ "$B_KB" -eq 0 ]; then
+             t_skip_one "B: the turn's high-water mark read 0 (baseline ${BASE_KB} KB) -- ru_maxrss gave no reading for a process that ran a whole turn, and a negative growth must not pass as 'passed down'"
          else
              # SV:0559 R4: B's threshold is 8 MiB, not 40. B's configured cap
              # is 4 bytes, so the pass-down (jc_audiogen.c's req.max_bytes =

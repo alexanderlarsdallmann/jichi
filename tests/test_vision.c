@@ -22,6 +22,7 @@ static void set_model(struct jc_model_cfg *m, char *prov, char *id)
     m->provider = prov;
     m->model = id;
     m->api_key = (char *)"k";
+    m->api_base = (char *)"http://127.0.0.1:1/v1";   /* a request is built, not sent */
     m->temperature = -1.0;
 }
 

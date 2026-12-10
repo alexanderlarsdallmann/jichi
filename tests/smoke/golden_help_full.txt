@@ -135,7 +135,8 @@ Commands:
                          window (a number stays offline; `auto` asks the server,
                          which only a LiteLLM gateway answers);
                          `setup --import <continue|opencode config>` converts an
-                         existing config into a jichi config + .jichi/ tree;
+                         existing config into a jichi config + .jichi/ tree
+                         (DEPRECATED: removed in a later release, with jichi-convert);
                          `--journey`/`--machine`/`--stance` <name> layer onto it
                          (setup asks for both; --preset <journey> alone still works);
                          `setup --advisor` asks the configured model for tailored
@@ -156,6 +157,8 @@ Commands:
                          tool, to confirm tool calling works end to end
                          --unattended judges the config as an unattended-loop
                          posture and exits 1 on an unsafe one)
+  config origin [key]    For each key a config file sets: the value in effect
+                         and the file it comes from (global, project, --config)
   config [path|show|validate]  Name the config file(s) in effect, summarise the
                          resolved settings, or confirm it parsed; `config set <key>
                          <value>` and `config telemetry <level>` edit it when
@@ -219,8 +222,9 @@ Commands:
   runs [dir]             One triage row per bounded run's journal (newest first; --all shows every run;
                          --since 1d windows by activity; --output json for machine-readable rows)
   control <sock> <verb>  Steer a running --control run: status | inject <text> | pause [--extend] |
-                         resume | abort | mode <chat|plan>  (--extend credits the paused
-                         time back to the deadline; mode only ever NARROWS the posture)
+                         resume | abort | mode <chat|plan> | stop-task <n> [reason...]
+                         inject-task <n> <text...> | cancel-cmd [<n> [reason...]]
+                         (--extend credits the paused time back to the deadline; mode only ever NARROWS the posture)
   learn analyze [path]   Mine telemetry + recent sessions for recurring problems (offline)
   learn apply            Commit a reviewed .jichi/lessons.draft.md to memory + skills
   learn corrections      Commit ONLY the draft's corrections (retract stale notes)

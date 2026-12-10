@@ -7,6 +7,7 @@
 #include "jc_md.h"
 #include "jc_yaml.h"
 #include "jc_str.h"
+#include "jc_log.h"
 #include "jc_snprintf.h"
 #include "jc_platform.h"
 
@@ -101,8 +102,19 @@ void jc_skill_parse(const char *text, const char *default_name,
         /* M534: the shared dialect -- `restrict-tools: yes` fences a subagent
          * off write_file exactly as `true` does. Measured before: it did not,
          * and the child wrote. */
-        if (str != NULL && jc_bool_from_word(str, &sb_ok) && sb_ok) {
-            out->restrict_tools = 1;
+        if (str != NULL) {
+            if (!jc_bool_from_word(str, &sb_ok)) {
+                /* def-415 (the decision of 2026-11-17): the key was written
+                 * and we cannot read it, so the fence closes. Until
+                 * 2026-11-28 `restrict-tools: ture` left the subagent with
+                 * every tool. */
+                out->restrict_tools = 1;
+                jc_logf(JC_LOG_WARN,
+                        "skill: `restrict-tools: %s` is not true or false; "
+                        "the skill's tool list is read as enforced", str);
+            } else if (sb_ok) {
+                out->restrict_tools = 1;
+            }
         }
         /* M302: a named output style for this skill's tone. Same advisory/enforced
          * split as `tools` above -- see jc_skill.h. */

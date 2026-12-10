@@ -11,10 +11,20 @@
 #
 # The fix: jc_tool_normalize_args reproduces the executor's exact sequence
 # (parse, repair, unwrap, unstring) and both fence and executor use it.
+#
+# Cell 5 (2026-12-04, card [90]): the same sequence has two REFUSALS in it, a
+# reply cut off at the output limit and a replayed placeholder, and the fence
+# skipped both: it passed no app (to keep the telemetry single) and both
+# checks read the app. So the fence judged a path in arguments the executor
+# would never run, and "outside --edit-scope" reached the model in place of
+# the real reason. The cut-off case is held by cut_reply_ending.sh cells 7
+# and 8; the placeholder here. A placeholder keeps its call's target path
+# (jc_compact.c), so a model that copies one for a path outside the scope
+# met the fence first.
 
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 4
+t_plan 5
 smoke_home
 tmp=$(smoke_tmp)
 
@@ -125,10 +135,39 @@ EOF
     fi
 }
 
+# --- 5: a replayed placeholder is called a placeholder, not a scope matter ---
+placeholder_outside() {
+    ws=$(smoke_tmp); mkdir -p "$ws/src"
+    cap=$(smoke_tmp)
+    cat > "$tmp/replies.mm" <<EOF
+wire openai
+rule
+  count 1
+  tool write_file {"elided":"PLACEHOLDER, not arguments: 4096 bytes of arguments were dropped","path":"notes.txt"}
+rule
+  text done
+EOF
+    mm_start "$tmp/replies.mm" "$cap"
+    write_config "$tmp/config.json" "$MM_PORT" '"editScope":["src/**"]'
+    (cd "$ws" && with_deadline 60 "$BIN" --config "$tmp/config.json" \
+        --no-session --auto -p "write notes.txt" < /dev/null) > "$tmp/out" 2>&1
+    mm_stop
+    fu=$(grep -l '"role":"tool"' "$cap"/req.* 2>/dev/null | head -1)
+    if [ -f "$ws/notes.txt" ]; then
+        t_fail "placeholder: the call wrote notes.txt, outside the scope"
+    elif [ -n "$fu" ] && grep -q 'you copied a placeholder' "$fu" &&
+         ! grep -q 'the edit was refused' "$fu"; then
+        t_ok "placeholder: a replayed placeholder for a path outside the scope is called a placeholder, not a scope refusal"
+    else
+        t_fail "placeholder: the model was not told it copied a placeholder (the fence answered first, for the path the placeholder kept): $(grep -o 'Path [^"]*edit was refused' "${fu:-/dev/null}" 2>/dev/null | head -1 | head_bytes 120)"
+    fi
+}
+
 # Run all tests
 control
 face_one_dotdot
 face_two_wrapper
 face_two_stringified
+placeholder_outside
 
 t_done

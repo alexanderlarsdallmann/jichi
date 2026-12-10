@@ -7,14 +7,20 @@
 > Every entry is a READING of the source by one of five agents, not a measurement; the supervisor checked the sourced
 > time limits and a sample by hand. An entry you find wrong is a defect in this page: report it. Entries: 507.
 
-**Changed since the census (2026-11-23).** The entries below still describe 0e301f54, line numbers included. Seven
-of them describe behaviour that has changed since; [`LIMITS.md`](LIMITS.md) sections 4.4 and 6 say how:
+**Changed since the census (2026-11-23, 2026-12-04).** The entries below still describe 0e301f54, line numbers
+included. Eleven of them describe behaviour that has changed since; [`LIMITS.md`](LIMITS.md) sections 4.4 and 6 say
+how:
 - fixed by M1208, now failing closed: `src/net/jc_http.c:1150` (the redirect guard's status line),
   `src/util/jc_priv.c:241` and `src/util/jc_kinetic.c:108` (the 64-token guards), `src/util/jc_log.c:20`
   (`JC_REDACT_MAX`), `src/harness/jc_harness_push.c:73` (`PUSH_OUT_CAP`), `src/tools/jc_tool_parallel.c:73`
   (`JC_PAR_NEWDIR_MAX`, the hold decision);
 - fixed by M1203-i: `src/harness/jc_harness_repin.c:616` (the re-pin children's 30-second kill, now
-  `RR_CHILD_DEADLINE`, 600 s).
+  `RR_CHILD_DEADLINE`, 600 s);
+- fixed on 2026-12-04, now failing closed: `src/harness/jc_harness_push.c:75` (`PUSH_BLOB_CAP`),
+  `src/harness/jc_hp_records.c:97` (its records copy) and `src/harness/jc_hp_backlog.c:95` (`BACKLOG_BLOB_CAP`):
+  a read of one object that reached the cap refuses the push; and `src/harness/jc_harness_push.c:98`
+  (`PUSH_MAX_EXCL`): the pushed commits are no longer kept in a set of that size, so its only use is the
+  exclusion tips, where an overflow refuses.
 
 **How to read an entry.** The heading names where the limit is defined (file:line) and the limit itself. Below it:
 - **Value**, and its **kind**: a cap (it changes the result when it fires), a fence (it bounds the blast radius) or
@@ -3111,7 +3117,7 @@ source).
 - **Value:** 300 s · **cap**
 - **Bounds:** how long `jichi control` waits for the run's one-line reply
 - **Change it with:** env JC_CONTROL_CLIENT_SECS (>= 1)
-- **When it fires:** named ("no reply within the wait ... the command was delivered and is queued" [exit 3])
+- **When it fires:** named ("no reply within the wait ... the command was sent and is not yet answered" [exit 3])
 - **Source:** reasoned: src/main.c:18369-18372 ("served at the run's next tool boundary, which behind a slow model
   call can be minutes away")
 

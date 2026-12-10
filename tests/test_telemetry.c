@@ -371,6 +371,101 @@ void test_telemetry(void)
         jc_telemetry_summary_free(&ns);
     }
 
+    /* M1279 (ireko 4b.3): the `argument repair ok=X/Y` line counts ALL four
+     * kinds of args_repair event -- json (M148), unwrap (M172), unstring
+     * (M193), elided_placeholder (M289) -- one total, per the M172 decision
+     * ("kinds stay separable at the event level"). elided_placeholder always
+     * carries ok:false: a refusal, unrepairable by design, so the success
+     * share reads "repairs that succeeded" over "argument-repair events".
+     * The number was never wrong; the arm's comment named only the M148
+     * repair. So: (i)-(iii) are controls, GREEN pre- and post-fix; (iv) is
+     * the tooth -- the comment's four-kind population, RED pre-fix. The
+     * source is read the way test_json_number_len reads cJSON.c (M1277):
+     * fopen/fread into a static buffer, NUL-terminated, strstr search.
+     * (M1289: (iv) reads the comment TEXT only -- the bytes between the
+     * arm's opening slash-star delimiter and its closing star-slash
+     * delimiter -- not a window after the sentinel: the 200-char window
+     * carried 'json' from the code function name jc_json_get_bool (~offset
+     * 173), so no window width could discriminate the comment, and the json
+     * cell was vacuous (run 0197's by-effect check). The comment text alone
+     * is the population the M1279 fix changed; the delimiters are found as
+     * the string literals in the code below.) */
+    {
+        static char src[96 * 1024]; /* src/util/jc_telemetry.c is ~67 KB */
+        struct jc_telemetry_summary ns;
+        struct jc_sb r;
+        const char *log =
+            "{\"event\":\"args_repair\",\"tool\":\"edit_file\","
+            "\"kind\":\"json\",\"ok\":true}\n"
+            "{\"event\":\"args_repair\",\"tool\":\"edit_file\","
+            "\"kind\":\"unwrap\",\"ok\":true}\n"
+            "{\"event\":\"args_repair\",\"tool\":\"write_file\","
+            "\"kind\":\"unstring\",\"ok\":true,\"fields\":2}\n"
+            "{\"event\":\"args_repair\",\"tool\":\"read_file\","
+            "\"kind\":\"elided_placeholder\",\"ok\":false}\n";
+        FILE *f;
+        size_t got;
+        char cmt[512]; /* the arm's comment is ~270 bytes */
+        const char *arm;
+        const char *c_open;
+        const char *c_close;
+        size_t c_len;
+        /* (i) all four kinds count in the one total. */
+        jc_telemetry_summarize(log, &ns);
+        JC_CHECK(ns.repair_total == 4);
+        /* (ii) the refusal (elided_placeholder ok:false) counts in the
+         * total, never in the ok side. */
+        JC_CHECK(ns.repair_ok == 3);
+        jc_sb_init(&r);
+        jc_telemetry_render(&ns, &r);
+        /* (iii) the rendered line (3 of 4 = 75%). */
+        JC_CHECK(r.data != NULL &&
+                 strstr(r.data, "ok=3/4 (75%)") != NULL);
+        jc_sb_free(&r);
+        jc_telemetry_summary_free(&ns);
+        /* (iv) the arm's comment names the four-kind population: assert
+         * against the comment text only (M1289 -- see the block header),
+         * never a window that also carries the code after the arm. RED
+         * pre-fix: the old comment named only the M148 repair. */
+        f = fopen("src/util/jc_telemetry.c", "rb");
+        if (f != NULL) {
+            got = fread(src, 1, sizeof(src) - 1, f);
+            fclose(f);
+            src[got] = '\0';
+        } else {
+            src[0] = '\0';
+        }
+        arm = strstr(src, "strcmp(ev, \"args_repair\")");
+        JC_CHECK(arm != NULL);
+        if (arm != NULL) {
+            /* The comment text: the bytes between the arm's opening
+             * slash-star and its closing star-slash (M1279's population;
+             * a window after the sentinel would carry 'json' from
+             * jc_json_get_bool, offset ~173, so only the comment text
+             * discriminates). */
+            c_open = strstr(arm, "/*");
+            JC_CHECK(c_open != NULL);
+            if (c_open != NULL) {
+                c_close = strstr(c_open + 2, "*/");
+                JC_CHECK(c_close != NULL);
+                if (c_close != NULL) {
+                    c_len = (size_t)(c_close - (c_open + 2));
+                    JC_CHECK(c_len <= 511);
+                    if (c_len <= 511) {
+                        memcpy(cmt, c_open + 2, c_len);
+                        cmt[c_len] = '\0';
+                    } else {
+                        cmt[0] = '\0';
+                    }
+                    JC_CHECK(strstr(cmt, "json") != NULL);
+                    JC_CHECK(strstr(cmt, "unwrap") != NULL);
+                    JC_CHECK(strstr(cmt, "unstring") != NULL);
+                    JC_CHECK(strstr(cmt, "elided_placeholder") != NULL);
+                }
+            }
+        }
+    }
+
     /* M853: a delegate that ended its turn with a `finish`-like call is counted
      * and shown under Self-correction. M852: a `shell_fence` `error` is a
      * REFUSED task -- counting it as "ran UNFENCED", as the M831 reader did,

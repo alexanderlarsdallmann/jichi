@@ -37,7 +37,7 @@ int jc_improve_last_pct(const char *history_jsonl)
                     if (o != NULL) {
                         double v = jc_json_get_num(o, "pct", -1.0);
                         if (v >= 0.0) {
-                            last = (int)v;
+                            last = jc_json_clamp_int(v);   /* a file's "pct" (F28) */
                         }
                         cJSON_Delete(o);
                     }

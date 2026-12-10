@@ -237,6 +237,32 @@ The census describes `master` 0e301f54 (2026-11-21). By 2026-11-23:
   were decided on 2026-11-21 and are not built yet.
 - **Still open:** `0` and an absent `timeout` still mean 30 seconds for hooks and user tools (measured again on
   2026-11-23, [section 5](#5-try-it-yourself)). The pages that document them now say so.
+- **New fence, unmeasured (M1232, H14, 2026-11-28):** the reviewer's child run — the `jichi` process that
+  `jichi-harness review` / `review calibrate` / `review note` spawn — runs under `--max-tool-calls 4000`,
+  compiled into the spawn (`src/harness/jc_harness_review.c`). It is a fence, not a cap: it bounds how many
+  tool calls one independent review may make, the gate never waits on the review, and the review is advisory
+  (its rc never changes a verdict), so a fence firing there changes no measurement. The 4000 is carried
+  unchanged from the reference's own `review.sh` (docs/internal/drive/2026-10-27-hardening-host/); neither the
+  reference nor the port has a measurement or an incident behind it, so it is registered `unmeasured` and the
+  row that will measure it is [`DEFERRED.md` def-429](DEFERRED.md#def-429).
+- **Fixed (2026-12-04), three more checks that failed open, all in the host pushes' key scans**
+  (`src/harness/jc_harness_push.c`, `jc_hp_records.c`, `jc_hp_backlog.c`). The census had two of them, as silent
+  caps read from the source: `PUSH_BLOB_CAP` and its records copy, "bytes past 64 MiB would not be scanned". They
+  stayed entries in a table for thirteen days. The review of 2026-12-04 showed each by effect first, with real
+  sizes, and then fixed it:
+  1. The read of ONE object (a file version, a commit, a directory) is a capture of 64 MiB (8 MiB for the records
+     push's commits and directories), and nothing asked whether it was cut. A records file of 65 MiB with a secret
+     in its last line was pushed under "1 file version(s) checked, 0 with a secret". **Now** a read that reached
+     its cap refuses the push and names the object.
+  2. `mirror push` kept the pushed commits in a set of 48 (`PUSH_MAX_EXCL`, whose entry says "caller handling not
+     traced"). The message of the 49th commit and of every later one was not read. **Now** the scan walks the
+     listing and keeps no set.
+  3. `mirror push` took the file NAMES from the object listing, which names only what the push adds: a file
+     renamed to a name that holds a secret, its content already on the remote, was pushed. **Now** every pushed
+     directory is read.
+  `tests/smoke/harness_push_scan_whole.sh` holds all three. The lesson of [section 4.4](#44-checks-that-failed-open-fixed-by-m1208)
+  again, from the other side: an entry that says "silent" about a safety check is a finding, and a table is not
+  where a finding is worked on.
 - **Not built yet:** `limits_lint` and the tagging of each limit's source (rule 7 in [section 3](#3-the-rule)).
 
 ## How the census was checked

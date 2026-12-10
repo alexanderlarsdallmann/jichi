@@ -1,0 +1,9 @@
+# words of the format the lsp_framer target parses, one per line
+Content-Length:\x20
+Content-Type:\x20
+\r\n\r\n
+\r\n
+content-length:
+0
+-1
+{}

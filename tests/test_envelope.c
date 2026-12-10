@@ -937,6 +937,33 @@ static void test_disposition(void)
     /* The bare outcome name is untouched (used by the journal + exit codes). */
     JC_CHECK_STR(jc_env_outcome_name(JC_ENV_BUDGET_EXHAUSTED),
                  "budget_exhausted");
+    /* The END record's word (the review of 2026-11-24, F30): an interrupted run,
+     * which has no terminal outcome, is "interrupted" there and not "running". */
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "interrupted"),
+                 "interrupted");
+    /* The two failed model calls (the operator's decision of 2026-11-27): the
+     * stop reason's own word. */
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "error"), "error");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "timeout"), "timeout");
+    /* Any other stop word, or none, changes nothing: these stops end with a
+     * terminal outcome of their own, and a run in progress has no stop. */
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "done"), "running");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "max_iters"), "running");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, "handover"), "running");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, ""), "running");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_RUNNING, NULL), "running");
+    /* A terminal outcome is never renamed, whatever the stop reason. */
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_OK, "done"), "ok");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_OK, "interrupted"), "ok");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_OK, "error"), "ok");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_VERIFY_FAILED, "interrupted"),
+                 "verify_failed");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_BUDGET_EXHAUSTED, "timeout"),
+                 "budget_exhausted");
+    JC_CHECK_STR(jc_env_end_outcome_name(JC_ENV_SCOPE_TAINTED, "error"),
+                 "scope_tainted");
+    /* The live name is untouched: a run in progress IS running. */
+    JC_CHECK_STR(jc_env_outcome_name(JC_ENV_RUNNING), "running");
 }
 
 static void test_summarize_paths(void)

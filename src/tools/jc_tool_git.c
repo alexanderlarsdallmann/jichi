@@ -22,7 +22,11 @@
 #include "jc_app.h"
 #include "jc_str.h"
 #include "jc_snprintf.h"
+#include "jc_buildrev.h"   /* P89: {build} in a commit trailer */
+#include "jc_version.h"    /* P89: {version} */
+#include "jc_utf8.h"       /* jc_utf8_trunc_len: no byte-counted cut (utf8_cut_lint) */
 
+#include <errno.h>    /* P89: EINTR while a message is written to git's stdin */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -58,14 +62,33 @@
  * read-only --no-ext-diff --no-textconv are diff-only (git rejects them on
  * status/ls-files), so they are added at the git_diff call site only -- where
  * an external diff program or textconv could be invoked. */
+static int git_capture_in(const char *cwd, const char *const *args, int nargs,
+                          const char *in, jc_size in_len, struct jc_sb *out,
+                          jc_size cap);
+
 static int git_capture(const char *cwd, const char *const *args, int nargs,
                        struct jc_sb *out, jc_size cap)
+{
+    return git_capture_in(cwd, args, nargs, NULL, 0, out, cap);
+}
+
+/* git_capture with a standard input (P89: a commit message goes to `git
+ * interpret-trailers` and to `git commit -F -` on stdin, never through a file
+ * and never as an argument a trailer could be confused with). With `in` NULL
+ * the child's stdin is /dev/null, as it always was. Both callers' children
+ * read their input to its end before they write, so writing all of it first
+ * cannot block against a full output pipe. A write that fails (the child
+ * died) is not an error of its own: the child's exit code says what happened. */
+static int git_capture_in(const char *cwd, const char *const *args, int nargs,
+                          const char *in, jc_size in_len, struct jc_sb *out,
+                          jc_size cap)
 {
     /* 32 wide: "git" + the 8 M2 neutral flags + "-C" + cwd (11) + up to 20 args
      * + NUL. The 20-arg copy budget is EXACTLY the pre-M2 one (argv was 24 wide
      * then), so the neutralisation adds no truncation of the caller's command. */
     char *argv[32];
     int fds[2];
+    int in_fds[2];
     pid_t pid;
     int status = 0;
     int k = 0;
@@ -84,7 +107,14 @@ static int git_capture(const char *cwd, const char *const *args, int nargs,
     }
     argv[k] = NULL;
 
+    in_fds[0] = -1;
+    in_fds[1] = -1;
     if (jc_pipe_cloexec(fds) != 0) return -1;
+    if (in != NULL && jc_pipe_cloexec(in_fds) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
     /* M832: through jc_spawn. M2: the git child scrubs the registered secret
      * env (the plan's scrub_env=1). It was "no scrub, as ever" before M2, on the
      * assumption git is first-party and never runs user code -- but a git child
@@ -100,14 +130,33 @@ static int git_capture(const char *cwd, const char *const *args, int nargs,
         /* M844 (ACP-1): never jichi's own stdin -- over ACP it is the client's
          * JSON-RPC stream, and a command that reads stdin ate its next message
          * (a session/cancel). tests/smoke/acp_child_stdin.sh holds this. */
-        sr.fd_stdin = JC_SPAWN_DEVNULL;
+        sr.fd_stdin = (in != NULL) ? in_fds[0] : JC_SPAWN_DEVNULL;
         sr.fd_stdout = fds[1];
         sr.fd_stderr = fds[1];
         if (jc_spawn(&sr, &pid) != JC_OK) {
             close(fds[0]);
             close(fds[1]);
+            if (in != NULL) {
+                close(in_fds[0]);
+                close(in_fds[1]);
+            }
             return -1;
         }
+    }
+    if (in != NULL) {
+        jc_size off = 0;
+        close(in_fds[0]);
+        while (off < in_len) {
+            ssize_t w = write(in_fds[1], in + off, (size_t)(in_len - off));
+            if (w < 0 && errno == EINTR) {
+                continue;
+            }
+            if (w <= 0) {
+                break;   /* the child is gone: its exit code tells */
+            }
+            off += (jc_size)w;
+        }
+        close(in_fds[1]);
     }
     {
         char buf[1024];
@@ -497,6 +546,384 @@ static cJSON *commit_schema(void)
     return s;
 }
 
+/* ---- P89: the configured trailers ----------------------------------------
+ * THE DEFECT (2026-11-28). A commit of an agent needs its attribution, and a
+ * model that has to type three trailer lines forgets one, misspells an
+ * address or writes them as three paragraphs, of which git reads one. With
+ * `commitTrailers` / `commitTrailersUnique` in the config the tool adds them:
+ * jichi fills {version}, {build} and {model}, and GIT places the lines (one
+ * block, a blank line before it, no line written twice).
+ *
+ * The spelling is the one an old git has: the mode goes in as a config value
+ * (`-c trailer.ifexists=addIfDifferent`), because the option --if-exists is
+ * unknown to git 2.11, a supported row's git (measured on both, byte-equal).
+ * The repository's own trailer.* settings are overridden for the three that
+ * decide the placing, and what git returns is CHECKED: every line must be in
+ * the message's last paragraph, and a line of the unique list must be the
+ * only one of its key. If not, there is no commit, and the result says why:
+ * a commit without the attribution the user configured is the fault this
+ * exists to end. */
+#define COMMIT_TRAILER_MAX 6   /* git_capture carries 20 arguments: 7 fixed
+                                * ones and two per trailer */
+
+/* One template with its placeholders filled, appended to sb. 0 = filled; a
+ * negative value names what is wrong: -1 a placeholder that has no value,
+ * -2 a line break in the result, -3 not "Key: value". */
+static int trailer_fill(struct jc_sb *sb, const char *tpl, const char *model,
+                        const char *why[1])
+{
+    const char *p = tpl;
+    const char *rev = jc_build_rev();
+    jc_size start = sb->len;
+    jc_size i;
+    int colon = 0;
+
+    while (*p != '\0') {
+        const char *val = NULL;
+        jc_size skip = 0;
+
+        if (strncmp(p, "{version}", 9) == 0) {
+            val = JC_VERSION;
+            skip = 9;
+        } else if (strncmp(p, "{build}", 7) == 0) {
+            val = rev;
+            skip = 7;
+            if (val == NULL || val[0] == '\0') {
+                why[0] = "{build}: this build carries no revision";
+                return -1;
+            }
+        } else if (strncmp(p, "{model}", 7) == 0) {
+            val = model;
+            skip = 7;
+            if (val == NULL || val[0] == '\0') {
+                why[0] = "{model}: the model of this tool call is not known";
+                return -1;
+            }
+        }
+        if (val != NULL) {
+            jc_sb_append(sb, val);
+            p += skip;
+        } else {
+            jc_sb_append_n(sb, p, 1);
+            p++;
+        }
+    }
+    for (i = start; i < sb->len; i++) {
+        char c = sb->data[i];
+        if (c == '\n' || c == '\r') {
+            why[0] = "the filled line holds a line break, which git would "
+                     "read as a second trailer";
+            return -2;
+        }
+        if (!colon) {
+            if (c == ':') {
+                /* "Key: value": a key of letters, digits and '-', then ": "
+                 * and at least one more byte. */
+                if (i == start || i + 2 >= sb->len || sb->data[i + 1] != ' ') {
+                    why[0] = "not of the form \"Key: value\"";
+                    return -3;
+                }
+                colon = 1;
+            } else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                         (c >= '0' && c <= '9') || c == '-')) {
+                why[0] = "not of the form \"Key: value\"";
+                return -3;
+            }
+        }
+    }
+    if (!colon) {
+        why[0] = "not of the form \"Key: value\"";
+        return -3;
+    }
+    return 0;
+}
+
+/* In the LAST paragraph of `msg` (what follows its last blank line): how many
+ * lines carry the key of `line` (the bytes before its colon, compared without
+ * regard to case, as git compares trailer keys), and whether `line` itself is
+ * one of them, whole. */
+static void trailer_count(const char *msg, const char *line, int *n_key,
+                          int *has_line)
+{
+    jc_size len = (jc_size)strlen(msg);
+    jc_size klen = 0;
+    jc_size llen = (jc_size)strlen(line);
+    jc_size start = 0;
+    jc_size i;
+
+    *n_key = 0;
+    *has_line = 0;
+    while (line[klen] != '\0' && line[klen] != ':') {
+        klen++;
+    }
+    while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r' ||
+                       msg[len - 1] == ' ' || msg[len - 1] == '\t')) {
+        len--;
+    }
+    for (i = 0; i + 1 < len; i++) {
+        if (msg[i] == '\n' && msg[i + 1] == '\n') {
+            start = i + 2;
+        }
+    }
+    i = start;
+    while (i < len) {
+        jc_size e = i;
+        jc_size k;
+        int same = 1;
+
+        while (e < len && msg[e] != '\n') {
+            e++;
+        }
+        if (e - i > klen && msg[i + klen] == ':') {
+            for (k = 0; k < klen; k++) {
+                char x = msg[i + k];
+                char y = line[k];
+                if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+                if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+                if (x != y) {
+                    same = 0;
+                    break;
+                }
+            }
+            if (same) {
+                (*n_key)++;
+                if (e - i == llen && memcmp(msg + i, line, (size_t)llen) == 0) {
+                    *has_line = 1;
+                }
+            }
+        }
+        i = e + 1;
+    }
+}
+
+/* Where the last paragraph of msg[0..len) begins (what follows its last blank
+ * line; 0 when there is none), with *plen its length without the trailing
+ * blanks and line breaks. */
+static jc_size last_para(const char *msg, jc_size len, jc_size *plen)
+{
+    jc_size start = 0;
+    jc_size i;
+
+    while (len > 0 && (msg[len - 1] == '\n' || msg[len - 1] == '\r' ||
+                       msg[len - 1] == ' ' || msg[len - 1] == '\t')) {
+        len--;
+    }
+    for (i = 0; i + 1 < len; i++) {
+        if (msg[i] == '\n' && msg[i + 1] == '\n') {
+            start = i + 2;
+        }
+    }
+    *plen = len - start;
+    return start;
+}
+
+/* Is every line of p[0..n) a trailer line ("Key:" of letters, digits and '-')
+ * or the continuation of one (it begins with a blank)? */
+static int para_is_trailers(const char *p, jc_size n)
+{
+    jc_size i = 0;
+
+    while (i < n) {
+        jc_size e = i;
+        jc_size k = i;
+
+        while (e < n && p[e] != '\n') {
+            e++;
+        }
+        if (p[i] != ' ' && p[i] != '\t') {
+            while (k < e && ((p[k] >= 'A' && p[k] <= 'Z') ||
+                             (p[k] >= 'a' && p[k] <= 'z') ||
+                             (p[k] >= '0' && p[k] <= '9') || p[k] == '-')) {
+                k++;
+            }
+            if (k == i || k >= e || p[k] != ':') {
+                return 0;
+            }
+        }
+        i = e + 1;
+    }
+    return 1;
+}
+
+/* The message with the configured trailers, placed by git, into `final`.
+ * 1 = done; 0 = refused, with the error already in `out` (no commit). */
+static int commit_with_trailers(const char *msg, struct jc_tool_result *out,
+                                struct jc_app *app, struct jc_sb *final)
+{
+    const struct jc_vec *rep = &app->config.commit_trailers;
+    const struct jc_vec *uni = &app->config.commit_trailers_unique;
+    struct jc_sb lines[COMMIT_TRAILER_MAX];
+    struct jc_sb in;   /* the message as git gets it: it ends in a line break */
+    const char *a[20];
+    char err[640];
+    jc_size total = rep->len + uni->len;
+    jc_size i;
+    jc_size cap;
+    int n = 0;
+    int nl = 0;
+    int rc;
+    int ok = 1;
+
+    if (total > COMMIT_TRAILER_MAX) {
+        jc_snprintf(err, sizeof err,
+                    "error: the config names %lu commit trailers "
+                    "(commitTrailers and commitTrailersUnique together); the "
+                    "tool carries at most %d. Nothing was committed.",
+                    (unsigned long)total, COMMIT_TRAILER_MAX);
+        tu_err(out, err);
+        return 0;
+    }
+    a[n++] = "-c";
+    a[n++] = "trailer.ifexists=addIfDifferent";
+    a[n++] = "-c";
+    a[n++] = "trailer.ifmissing=add";
+    a[n++] = "-c";
+    a[n++] = "trailer.where=end";
+    a[n++] = "interpret-trailers";
+    for (i = 0; i < total && ok; i++) {
+        const char *tpl = (i < rep->len)
+            ? *(char *const *)jc_vec_at((struct jc_vec *)rep, i)
+            : *(char *const *)jc_vec_at((struct jc_vec *)uni, i - rep->len);
+        const char *why[1];
+
+        why[0] = "";
+        jc_sb_init(&lines[nl]);
+        nl++;
+        if (tpl == NULL || trailer_fill(&lines[nl - 1], tpl,
+                                        app->tool_call_model, why) != 0) {
+            jc_size nlen;
+
+            /* Bound by the template's own length: the truncator's UTF-8
+             * back-walk reads s[n-back] and assumes the string is at least
+             * n bytes long (the M1210 d1 contract; a model can name a short
+             * template, and the constant 200 then read past the NUL). */
+            nlen = (jc_size)strlen(tpl != NULL ? tpl : "");
+            jc_snprintf(err, sizeof err,
+                        "error: the configured commit trailer \"%.*s\" "
+                        "cannot be written: %s. Nothing was committed.",
+                        (int)jc_utf8_trunc_len(tpl != NULL ? tpl : "",
+                                               nlen < 200 ? nlen : 200),
+                        tpl != NULL ? tpl : "", why[0]);
+            tu_err(out, err);
+            ok = 0;
+            break;
+        }
+        a[n++] = "--trailer";
+        a[n++] = lines[nl - 1].data;
+    }
+    /* The message goes to git with a line break at its end. Without one, git
+     * 2.11 writes the trailers directly behind the message's last line, with
+     * no blank line: they are then part of the body (or of the subject) and
+     * no trailers at all. git 2.53 puts the blank line in either way. Found
+     * by running this tool in a Debian 9 guest (2026-11-28), not by reading. */
+    jc_sb_init(&in);
+    jc_sb_append(&in, msg);
+    if (in.len == 0 || in.data[in.len - 1] != '\n') {
+        jc_sb_append(&in, "\n");
+    }
+    if (ok) {
+        cap = in.len + 4096;
+        for (i = 0; i < (jc_size)nl; i++) {
+            cap += lines[i].len + 2;
+        }
+        rc = git_capture_in(app->cwd, a, n, in.data, in.len, final, cap);
+        if (rc != 0 || final->len == 0 || final->len > cap) {
+            jc_size nlen;
+
+            /* Bound by git's own message length: the truncator's back-walk
+             * reads s[n-back] and assumes the string is at least n bytes
+             * long (the M1210 d1 contract); the constant 300 would read
+             * past the NUL of a short message. */
+            nlen = (jc_size)strlen(
+                (rc != -1 && final->len > 0) ? final->data : "");
+            jc_snprintf(err, sizeof err,
+                        "error: git could not place the configured commit "
+                        "trailers (git interpret-trailers: %s%.*s). Nothing "
+                        "was committed: a commit without the trailers the "
+                        "config asks for is not made.",
+                        rc == -1 ? "it could not be run" : "",
+                        (int)jc_utf8_trunc_len(
+                            (rc != -1 && final->len > 0) ? final->data : "",
+                            nlen < 300 ? nlen : 300),
+                        (rc != -1 && final->len > 0) ? final->data : "");
+            tu_err(out, err);
+            ok = 0;
+        }
+    }
+    /* What git returned is checked, not trusted. First, where the lines
+     * went: the last paragraph must have a blank line before it, and if it
+     * is the message's own last paragraph with lines behind it, that
+     * paragraph must have been a trailer block already. Otherwise git wrote
+     * the lines into prose (what git 2.11 does to a message without a final
+     * line break), and they are not trailers. */
+    if (ok) {
+        jc_size in_len = 0;
+        jc_size out_len = 0;
+        jc_size in_start = last_para(in.data, in.len, &in_len);
+        jc_size out_start = last_para(final->data, final->len, &out_len);
+        int glued = 0;
+
+        if (out_start == 0) {
+            glued = 1;   /* no blank line anywhere before the lines */
+        } else if (out_len > in_len && in_len > 0 &&
+                   memcmp(final->data + out_start, in.data + in_start,
+                          (size_t)in_len) == 0 &&
+                   final->data[out_start + in_len] == '\n' &&
+                   !para_is_trailers(in.data + in_start, in_len)) {
+            glued = 1;   /* appended to a paragraph of prose */
+        }
+        if (glued) {
+            tu_err(out, "error: git wrote the configured commit trailers "
+                        "into the message's last paragraph, where they are "
+                        "not trailers (no blank line before them). Nothing "
+                        "was committed.");
+            ok = 0;
+        }
+    }
+    /* Then the lines themselves: a repository's own trailer settings for one
+     * key can still decide otherwise. */
+    for (i = 0; i < (jc_size)nl && ok; i++) {
+        int n_key = 0;
+        int has = 0;
+        jc_size nlen;
+
+        /* Bound by the filled line's own length: the truncator's back-walk
+         * reads s[n-back] and assumes the string is at least n bytes long
+         * (the M1210 d1 contract); the constant 200 would read past the
+         * NUL of a line that is tens of bytes long. */
+        nlen = (jc_size)strlen(lines[i].data);
+        trailer_count(final->data, lines[i].data, &n_key, &has);
+        if (!has) {
+            jc_snprintf(err, sizeof err,
+                        "error: git did not place the configured commit "
+                        "trailer \"%.*s\" in the message. Nothing was "
+                        "committed.",
+                        (int)jc_utf8_trunc_len(lines[i].data,
+                                               nlen < 200 ? nlen : 200),
+                        lines[i].data);
+            tu_err(out, err);
+            ok = 0;
+        } else if (i >= rep->len && n_key != 1) {
+            jc_snprintf(err, sizeof err,
+                        "error: the message already carries the trailer key "
+                        "of \"%.*s\" with another value, and the config "
+                        "wants that key once (commitTrailersUnique). Nothing "
+                        "was committed. Send the message again without that "
+                        "line: jichi writes it.",
+                        (int)jc_utf8_trunc_len(lines[i].data,
+                                               nlen < 200 ? nlen : 200),
+                        lines[i].data);
+            tu_err(out, err);
+            ok = 0;
+        }
+    }
+    for (i = 0; i < (jc_size)nl; i++) {
+        jc_sb_free(&lines[i]);
+    }
+    jc_sb_free(&in);
+    return ok;
+}
+
 static jc_status commit_run(const cJSON *args, struct jc_tool_result *out,
                             struct jc_app *app)
 {
@@ -507,6 +934,33 @@ static jc_status commit_run(const cJSON *args, struct jc_tool_result *out,
 
     if (git_blank(msg)) {
         tu_err(out, "error: 'message' is required and must not be empty");
+        return JC_OK;
+    }
+    if (app->config.commit_trailers.len + app->config.commit_trailers_unique.len
+        > 0) {
+        /* P89: with trailers configured the message goes through git first
+         * and is committed from stdin. With none, the path below is the one
+         * it always was, argument for argument. */
+        struct jc_sb final;
+        int crc;
+
+        jc_sb_init(&final);
+        if (!commit_with_trailers(msg, out, app, &final)) {
+            jc_sb_free(&final);
+            return JC_OK;
+        }
+        a[n++] = "commit";
+        if (all) {
+            a[n++] = "-a";
+        }
+        a[n++] = "-F";
+        a[n++] = "-";
+        jc_sb_init(&sb);
+        crc = git_capture_in(app->cwd, a, n, final.data, final.len, &sb,
+                             jc_config_cap(app->config.git_max_bytes,
+                                           JC_CAP_GIT_DEFAULT));
+        jc_sb_free(&final);
+        git_finish_mut(out, &sb, crc, "Committed.");
         return JC_OK;
     }
     a[n++] = "commit";
@@ -659,7 +1113,9 @@ static const struct jc_tool COMMIT_TOOL = {
     "git_commit",
     "Record the staged changes as a commit (git commit -m). 'message' is "
     "required; set all:true to also stage modified tracked files first. "
-    "Returns the new commit's summary. Mutating.",
+    "Returns the new commit's summary. Configured commit trailers are added "
+    "by jichi: do not write them into the message and do not send a trailer "
+    "argument. Mutating.",
     commit_schema, 0, commit_run, NULL, NULL, NULL,
     0 /* main_agent_only (M436) */,
     0  /* plan_allowed (M631): only write_plan sets this */

@@ -23,7 +23,7 @@ jichi setup                      # interactive wizard
 jichi setup --from-global --preset developer
 # or, adopt an unfamiliar repo (propose-only analysis + tutorial draft):
 jichi setup --onboard
-jichi --config local/config.json doctor   # validate everything
+jichi doctor                     # validate everything
 ```
 
 `doctor` は libcurl、config、モデル、キー、到達性、git、MCP、LSP、そしてあなたの

@@ -1,15 +1,19 @@
 #!/bin/sh
-# smoke: background spool cap (def-324, M962). A four-step mock turn: start
-# a headless mockmodel run that issues a background command writing > 512 KiB
-# over ~0.65 seconds (paced writes), then stays alive for several seconds.
+# smoke: background spool cap (def-324, M962; L-27/M984 contract). A four-step
+# mock turn: start a headless mockmodel run that issues a background command
+# writing > 512 KiB (paced writes) then stays alive for several seconds.
 # A background probe stats the spool file every 0.2s during the run and
-# records the max size seen. Verify max size <= JC_BG_SPOOL_MAX (524288 bytes).
-# The drain runs mid-write and caps the file.
-# (Port of tests/e2e/bg.py, M211; def-324/curated, M962.)
+# records the max size seen. L-27 removed the mid-write cap (the drain skips
+# the destructive rewrite while the child runs, so the on-disk spool is
+# UNBOUNDED until reap -- DEFERRED L-22): the probe only records that the
+# spool was FOUND while running. The cap binds at REAP: after the agent exits
+# (its run-end kill reaps the child) the spool must be gone or <=
+# JC_BG_SPOOL_MAX (524288 bytes). (Port of tests/e2e/bg.py, M211;
+# def-324/curated, M962; contract mirrors tests/test_bg.c.)
 
 . "$(dirname "$0")/_smoke.sh"
 
-t_plan 4
+t_plan 5
 smoke_home
 tmp=$(smoke_tmp)
 ws=$(smoke_tmp)
@@ -97,14 +101,34 @@ else
     t_fail "no sentinel -- the detached command never ran"
 fi
 
-# Verify the max spool size seen during the run
+# The spool must have been FOUND while the child ran (max > 0: the bg-*.out
+# glob matched a real spool). L-27: while running the on-disk spool is
+# UNBOUNDED (the drain skips the rewrite), so a size PAST the cap mid-run is
+# expected, not a failure -- the cap binds at reap, asserted below.
 max_seen=$(cat "$max_size_file" 2>/dev/null || echo 0)
-if [ "$max_seen" -gt 0 ] && [ "$max_seen" -le 524288 ]; then
-    t_ok "spool cap exercised mid-write: max size seen $max_seen <= JC_BG_SPOOL_MAX (524288)"
-elif [ "$max_seen" -gt 524288 ]; then
-    t_fail "spool cap exceeded: max size seen $max_seen > JC_BG_SPOOL_MAX (524288)"
+if [ "$max_seen" -gt 0 ]; then
+    t_ok "spool found while running: max size seen mid-run $max_seen (L-27: unbounded until reap)"
 else
-    t_fail "spool cap not exercised: max size seen $max_seen (file may have been unlinked)"
+    t_fail "spool not found while running: max size seen $max_seen (the probe's bg-*.out glob matched nothing)"
+fi
+
+# L-27/M984 (the contract the reap asserts; mirrors tests/test_bg.c): after
+# the agent's run-end kill the child is reaped and its spool unlinked -- or,
+# if the file still stands, the final reap-time drain has capped it to
+# JC_BG_SPOOL_MAX. Capped-or-gone is the only green shape.
+spool_after=""
+if [ -d "$spool_dir" ]; then
+    spool_after=$(ls "$spool_dir"/bg-*.out 2>/dev/null | head -1)
+fi
+if [ -z "$spool_after" ]; then
+    t_ok "spool gone after the run (reap unlinked it)"
+else
+    spool_after_size=$(wc -c < "$spool_after" 2>/dev/null | tr -d ' ' || echo 0)
+    if [ "$spool_after_size" -le 524288 ]; then
+        t_ok "spool capped after the run (reap drain): size $spool_after_size <= JC_BG_SPOOL_MAX (524288)"
+    else
+        t_fail "spool not capped after the run: size $spool_after_size > JC_BG_SPOOL_MAX (524288)"
+    fi
 fi
 
 t_done

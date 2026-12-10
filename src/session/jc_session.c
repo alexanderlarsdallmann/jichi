@@ -617,7 +617,7 @@ static jc_status load_from_text(const char *text, struct jc_session *s,
             s->relay_id = jc_arena_strdup(a, rid);
         }
         if (legv > 0.0) {
-            s->leg = (long)legv;
+            s->leg = jc_json_clamp_long(legv);   /* a session file can say 1e300 (F28) */
         }
         if (prev != NULL) {
             s->prev_session = jc_arena_strdup(a, prev);

@@ -130,6 +130,24 @@ accepts a string, if the whole string is a number:
     if (*end != '\0') {
         return 0;
     }
+    /* M1280 (ireko course 4b.4): refuse a value that is not finite. strtod
+     * reads the words "nan", "inf" and "-inf", and a too-large literal such as
+     * "1e999", as NaN or plus/minus infinity. Until this check they were
+     * accepted as a number-in-a-string and reached jc_json_clamp_int, whose
+     * arms read NaN as 0 and +infinity as the type's max -- and for
+     * read_file's limit, whose default is 0 = "no limit", {"limit":"nan"}
+     * then returned every line: the door M168b closed for {"limit":"200 lines"},
+     * reopened by a word. A JSON number is always finite, so a string that
+     * reads non-finite is not a number the sender meant as a quantity; refuse
+     * it as prose is refused and let the caller's default stand. The
+     * bare-number route (parse_number) is untouched: there a huge literal IS a
+     * number, kept and clamped at read time. */
+    /* C89 has no classification macros (portability_lint check 45): NaN is
+     * the one value unequal to itself, and an infinity minus itself is NaN, so
+     * the two tests below refuse exactly the non-finite values. */
+    if (v != v || v - v != 0.0) {
+        return 0;
+    }
 ```
 
 > **C sidebar — `strtod` and its end pointer.** `strtod(s, &end)` reads the
@@ -163,11 +181,21 @@ stays in charge: `{"limit": "200 lines"}` gives 0, and `read_file` returns
 every line. The record chose that ("prose still falls through rather than
 being guessed at"), so M168's rule holds for a number in the wrong type, not
 for prose. And `strtod` accepts more than the comment's examples. Measured
-here with glibc (Try it, step 1): a leading space (`" 7"` reads 7),
-hexadecimal (`"0x10"` reads 16) and `"nan"` (NaN, which `jc_json_clamp_int`
-turns into 0). Another C library may accept less. For `read_file`, `"nan"` reopens the door M168 closed: `tu_arg_int` turns it into 0, and a limit
-of 0 (or any negative number) means no limit, so it returns every line; `"inf"` and `"1e999"`
-become 2147483647, which is no limit in practice.
+here with glibc (Try it, step 1): a leading space (`" 7"` reads 7) and
+hexadecimal (`"0x10"` reads 16) -- both finite, so both still accepted -- as
+well as `"nan"` (NaN) and `"inf"` (infinity). Another C library may accept
+less. Until M1280 (2026-12-05) the reader let the non-finite readings through
+and the clamp helpers read them: measured for this chapter then, `tu_arg_int`
+turned `"nan"` into 0, and a limit of 0 (or any negative number) means no
+limit, so `"nan"` returned every line, and `"inf"` and `"1e999"` became
+2147483647, which is no limit in practice -- the door M168 closed for
+`"200 lines"`, reopened by a word. The reader now refuses a string that
+reads non-finite, and `"nan"` falls to the caller's default exactly as
+`"200 lines"` does: the door M168 closed stays closed. A JSON number is
+always finite (RFC 8259 has no NaN/Inf literal), so a string that reads
+non-finite is not a quantity the sender meant; the bare-number route
+(`{"limit": 1e999}`) is untouched, because there a huge literal IS a number,
+kept and clamped at read time (chapter 4).
 
 ## Booleans: strict and lenient (M519, M534)
 
@@ -382,7 +410,8 @@ int main(void)
     return 0;
 }
 EOF
-cc -std=c89 -pedantic -Wall -Wextra -Iinclude -Isrc/json -o "$T/who" "$T/who.c" \
+cc -std=c89 -pedantic -Wall -Wextra -D_POSIX_C_SOURCE=200112L \
+    -Iinclude -Isrc/json -o "$T/who" "$T/who.c" \
     src/json/jc_json.c src/json/cJSON.c src/util/jc_str.c src/util/jc_mem.c \
     src/platform/jc_snprintf.c -lm
 "$T/who"
@@ -402,7 +431,7 @@ document               bool  bool~      num     num~
 {"x": "200 lines"}       -1     -1       -1       -1
 {"x": " 7"}              -1     -1       -1        7
 {"x": "0x10"}            -1     -1       -1       16
-{"x": "nan"}             -1     -1       -1      nan
+{"x": "nan"}             -1     -1       -1       -1
 {}                       -1     -1       -1       -1
 copy after cJSON_Delete: ireko
 ```

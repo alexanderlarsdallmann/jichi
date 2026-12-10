@@ -1,0 +1,13 @@
+# words of the format the mcp target parses, one per line
+"result"
+"contents"
+"text"
+"blob"
+"uri"
+"error"
+"mimeType"
+[
+]
+{
+}
+null
